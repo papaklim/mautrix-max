@@ -1,0 +1,17 @@
+id: max
+url: http://mautrix-max:29318
+as_token: replace_with_generated_as_token
+hs_token: replace_with_generated_hs_token
+sender_localpart: maxbot
+rate_limited: false
+de.sorunome.msc2409.push_ephemeral: true
+push_ephemeral: true
+org.matrix.msc3202: true
+namespaces:
+  users:
+    - exclusive: true
+      regex: "@max_.*:example\\.com"
+  rooms: []
+  aliases:
+    - exclusive: true
+      regex: "#max_.*:example\\.com"

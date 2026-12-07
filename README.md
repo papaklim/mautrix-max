@@ -1,0 +1,400 @@
+<p align="center">
+  <img src="docs/assets/logo.png" alt="mautrix-max logo" width="112" height="112" />
+</p>
+
+<h1 align="center">mautrix-max</h1>
+
+<p align="center">
+  <b>English</b> | <a href="README.ru.md">Русский</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/papaklim/mautrix-max/actions/workflows/ci.yml"><img src="https://github.com/papaklim/mautrix-max/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.25+">
+  <img src="https://img.shields.io/badge/Matrix-AppService%20%7C%20MSC2409%20%7C%20MSC3202-000000?logo=matrix" alt="Matrix E2EE">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+</p>
+
+A multi-user **Matrix <-> MAX** puppeting bridge written in Go, built on top of [mautrix-go](https://github.com/mautrix/go) and a custom native binary WebSocket client (`pkg/maxgo`) for the [MAX](https://max.ru) messenger.
+
+It bridges direct messages, group chats, channels, Saved Messages, rich media, reactions, polls, typing indicators, presence, and pinned messages with native **Matrix End-to-End Encryption (Megolm/Olm)** and interactive **SAS device verification** for Element / Element X.
+
+---
+
+## Table of Contents
+
+- [How It Works](#how-it-works)
+- [Screenshots](#screenshots)
+- [Feature Matrix & Limitations](#feature-matrix--limitations)
+- [Requirements](#requirements)
+- [Quick Start (Docker Compose)](#quick-start-docker-compose)
+- [Building from Source](#building-from-source)
+- [Configuration Reference](#configuration-reference)
+- [User Guide & Bot Commands](#user-guide--bot-commands)
+- [Troubleshooting & FAQ](#troubleshooting--faq)
+- [Development & Using `pkg/maxgo`](#development--using-pkgmaxgo)
+- [Documentation](#documentation)
+- [Disclaimer & License](#disclaimer--license)
+
+---
+
+## How It Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+    <img alt="mautrix-max Architecture" src="docs/assets/architecture-light.svg" width="100%">
+  </picture>
+</p>
+
+- **Direct binary protocol (`pkg/maxgo`)**: connects directly to `wss://api.oneme.ru/websocket` using MAX's 10-byte framed MsgPack + LZ4 wire protocol (no official Bot API required).
+- **Multi-tenant isolation**: each Matrix user gets an isolated MAX WebSocket session, private control room, personal Matrix Space, and isolated portal rooms `(chat_id, receiver_mxid)`.
+- **On-demand Chromium auth**: Headless Chromium (via `chromedp`) is launched only during login or registration to handle VK ID captcha, SMS codes, and 2FA cloud passwords cleanly per user.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshot-space.jpg" alt="Dedicated MAX Space and badged rooms in Element X" width="320" /><br />
+      <sub>Dedicated Matrix Space with MAX-badged chats, channels, and Saved Messages in Element X</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/screenshot-bot.jpg" alt="Verified E2EE MAX Bot management room" width="320" /><br />
+      <sub>Verified E2EE control room (<code>MAX Бот</code>) with interactive commands</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Feature Matrix & Limitations
+
+| Feature | MAX -> Matrix | Matrix -> MAX | Notes |
+|---|:---:|:---:|---|
+| Direct messages, groups, channels, Saved Messages | Yes | Yes | Dedicated Matrix Space per user |
+| Text formatting (bold, italic, underline, strike, code, links) | Yes | Yes | UTF-16 offset conversion for MAX markup |
+| Replies & quotes | Yes | Yes | Mapped via `message_mappings` |
+| Forwarded messages | Yes | Limited | Resolves original sender / channel name |
+| Edits (`m.replace`) | Yes | Yes | Content-diff deduplication |
+| Deletions / redactions | Yes | Yes | Optional `preserve_deleted_messages` mode |
+| Photos & media albums | Yes | Yes | Auto JPEG conversion and EXIF stripping |
+| Videos | Yes | Yes | Server-side poster & duration via `ffmpeg` |
+| Documents & arbitrary files | Yes | Yes | Size limits configurable |
+| Voice notes (MSC3245) | Yes | Yes | Audio waveform extraction included |
+| Stickers & locations | Yes | Limited | Rendered cleanly in Matrix clients |
+| Reactions (`m.reaction`) | Yes | Yes | Add, replace, and remove |
+| Native polls (MSC3381) | Yes | Yes | Live vote updates via `active_polls` |
+| Pinned messages | Yes | Yes | Synced with room `m.room.pinned_events` |
+| Typing (`m.typing`) & presence (`m.presence`) | Yes | Yes | Online status and last seen tracking |
+| Room avatars with MAX badge | Yes | — | SHA-256 deduplication across rotating `?r=` CDN URLs |
+| End-to-End Encryption (Megolm/Olm) | Yes | Yes | MSC2409/MSC3202, SAS verification, cross-signing |
+| Contact & public channel discovery | Yes | — | Search by phone number or keyword |
+| Voice / video calls | No | No | Incoming MAX calls are reported as notices |
+| Double-puppeting | No | No | Standard bot + ghost puppet model |
+
+> [!NOTE]
+> Bot commands and system notices are currently in **Russian** (matching the primary MAX user base).
+
+---
+
+## Requirements
+
+- **Matrix Homeserver**: Synapse (tested with v1.111+ / Authenticated Media MSC3916) with AppService support for `de.sorunome.msc2409.push_ephemeral` and `org.matrix.msc3202`.
+- **Database**: PostgreSQL 15+ (recommended) or SQLite3.
+- **Runtime (Docker)**: ~150 MB RAM idle; ~400–600 MB RAM peak while Headless Chromium is active during login.
+- **Building from source**: Go 1.25+, CGO (`gcc`/`g++`), `libolm-dev`, `ffmpeg`, and `chromium` (for web login).
+
+---
+
+## Quick Start (Docker Compose)
+
+### 1. Pull the Image (or Build Locally)
+
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/papaklim/mautrix-max:latest
+```
+
+Alternatively, clone and build locally:
+
+```bash
+git clone https://github.com/papaklim/mautrix-max.git
+cd mautrix-max
+docker build -t ghcr.io/papaklim/mautrix-max:latest .
+```
+
+### 2. Configure & Generate `registration.yaml`
+
+Create a data directory, download or copy [config.example.yaml](config.example.yaml), and adjust `homeserver.address`, `homeserver.domain`, `bridge.database`, and `bridge.permissions`:
+
+```bash
+mkdir -p data
+cp config.example.yaml data/config.yaml
+# Edit data/config.yaml
+```
+
+Generate the Synapse Application Service registration file (missing `as_token`, `hs_token`, and `bridge.encryption.passphrase` are generated automatically with `crypto/rand` and written back into `data/config.yaml`):
+
+```bash
+docker run --rm -v "$(pwd)/data:/data" ghcr.io/papaklim/mautrix-max:latest \
+  -g -c /data/config.yaml -r /data/registration.yaml
+```
+
+> [!IMPORTANT]
+> The container runs as non-root user `mautrix` (UID/GID `1000`). Ensure your host `./data` directory is writable by UID `1000` (`chown -R 1000:1000 ./data`).
+
+### 3. Register the AppService in Synapse
+
+Copy `data/registration.yaml` into your Synapse configuration directory (see [registration.example.yaml](registration.example.yaml) for the exact format) and add it to `homeserver.yaml`:
+
+```yaml
+app_service_config_files:
+  - "/path/to/registration.yaml"
+```
+
+Restart Synapse so it loads the new registration.
+
+### 4. Start the Bridge
+
+Use [docker-compose.example.yml](docker-compose.example.yml) as a starting point:
+
+```bash
+cp docker-compose.example.yml docker-compose.yml
+docker compose up -d
+docker compose logs -f mautrix-max
+```
+
+---
+
+## Building from Source
+
+```bash
+# Debian / Ubuntu dependencies
+sudo apt-get install -y libolm-dev gcc g++ ffmpeg chromium
+
+# macOS dependencies
+brew install olm ffmpeg
+
+# Build binary (on macOS, pass CGO flags pointing to Homebrew libolm)
+CGO_ENABLED=1 go build -o mautrix-max ./cmd/mautrix-max
+
+# Generate registration and run
+./mautrix-max -g -c config.yaml -r registration.yaml
+./mautrix-max -c config.yaml
+```
+
+---
+
+## Configuration Reference
+
+Full template: [config.example.yaml](config.example.yaml).
+
+### Key `config.yaml` Sections
+
+| Section / Key | Required | Description |
+|---|:---:|---|
+| `homeserver.address` | Yes | Internal or public URL of Synapse (e.g. `http://matrix-synapse:8008`) |
+| `homeserver.domain` | Yes | Matrix server name (e.g. `example.com`) |
+| `homeserver.admin_token` | No | Optional Synapse Admin token for admin room/media purge commands |
+| `appservice.address` | Yes | Address where Synapse reaches the bridge (e.g. `http://mautrix-max:29318`) |
+| `appservice.as_token` / `hs_token` | Yes | AppService tokens matching `registration.yaml` (fail-fast validated on startup) |
+| `appservice.bot_local` / `bot_device_id` | No | Bridge bot localpart (default `maxbot`) and E2EE device ID (`MAX_BRIDGE_BOT`) |
+| `bridge.database` | Yes | PostgreSQL URI or `sqlite:/data/mautrix-max.db` |
+| `bridge.permissions` | Yes | Access map by MXID, domain, or `*`: `admin`, `user`, `relay`, `deny` |
+| `bridge.encryption.allow` / `default` | No | Enable E2EE support (`allow`) and encrypt new portals by default (`default`) |
+| `bridge.encryption.passphrase` | If E2EE | Passphrase for the Megolm crypto store (or set via `CRYPTO_PASSPHRASE`) |
+| `bridge.encryption.min_trust_level` | No | Minimum trust level: `unverified`, `cross-signed-untrusted`, `cross-signed-tofu`, `cross-signed-verified`, `verified` |
+| `bridge.encryption.allow_key_sharing` | No | Respond to `m.room_key_request` from other devices (default `false`) |
+| `bridge.avatar_badge` | No | Overlay MAX badge on bridged room avatars (default `true`) |
+| `bridge.preserve_deleted_messages` | No | Strike through deleted MAX messages instead of redacting them in Matrix |
+| `logging.level` / `logging.format` | No | `debug`, `info`, `warn`, `error` and `console` or `json` |
+| `sync.create_dms` / `create_groups` / `create_channels` | No | Auto-create Matrix portals on login or create them selectively via `создать` |
+| `sync.limit` / `initial_history_count` | No | Max chats fetched during sync and initial backfill message count |
+
+### CLI Flags & Environment Variables
+
+| CLI Flag | Env Variable | Description |
+|---|---|---|
+| `-c`, `-config <path>` | — | Path to `config.yaml` (default `config.yaml`) |
+| `-g`, `-generate-registration` | — | Generate `registration.yaml` (and fill missing tokens in `config.yaml`), then exit |
+| `-r`, `-registration <path>` | — | Output path for `-g` (default `registration.yaml`) |
+| `-homeserver <url>` | `HOMESERVER_URL` | Override `homeserver.address` |
+| — | `HOMESERVER_DOMAIN` | Override `homeserver.domain` |
+| `-appservice <url>` | `APPSERVICE_URL` | Override `appservice.address` |
+| `-port <port>` | — | HTTP listen port for Synapse transactions (default `29318`) |
+| `-reset-e2ee` | — | Delete bot device on Synapse and reset local E2EE DB |
+| — | `APPSERVICE_AS_TOKEN` / `APPSERVICE_HS_TOKEN` | Override AppService tokens |
+| — | `DATABASE_URL` | Override `bridge.database` |
+| — | `CRYPTO_PASSPHRASE` | Override `bridge.encryption.passphrase` |
+| — | `SYNAPSE_ADMIN_TOKEN` | Override `homeserver.admin_token` |
+| — | `LOG_LEVEL` | Override `logging.level` (`debug`, `info`, `warn`, `error`) |
+
+---
+
+## User Guide & Bot Commands
+
+### 1. Logging In & Verifying E2EE
+
+1. Start a direct chat with `@maxbot:<your-domain>` in Element / Element X.
+2. Send `вход +79991234567` (or `регистрация +79991234567` for a new account).
+3. The bridge launches an isolated Headless Chromium session, handles VK ID captcha automatically, and posts step-by-step screenshots in the encrypted chat if needed.
+4. Send `код 123456` when the SMS/MAX code arrives (the bridge automatically redacts your message after 1 second).
+5. If cloud 2FA is enabled, send `пароль <your_password>` (also redacted automatically).
+6. After login, accept the **SAS verification** request from `@maxbot` (or trigger it manually with `верификация`) so Element X marks the bridge device as verified and automatically rotates outbound Megolm sessions.
+
+### 2. Working with Chats & Portals
+
+When `sync.create_*` is `false` (recommended to avoid flooding your client), list your MAX dialogs with `чаты` and selectively bridge only the ones you need:
+
+- `создать 1` — bridge chat #1 from the list
+- `создать 1, 3, 5` — bridge multiple chats
+- `создать 1-4` — bridge a range of chats
+- `создать работа` — bridge by partial title match
+
+### 3. Command Reference
+
+#### Control Room Commands (DM with `@maxbot`)
+
+| Command | Description |
+|---|---|
+| `помощь` | Show help and command overview |
+| `статус` | Show MAX WebSocket, auth, portal count, and E2EE status |
+| `вход <phone>` / `регистрация <phone>` | Start browser login or registration |
+| `код <code>` / `пароль <pwd>` | Submit SMS code or 2FA cloud password (auto-redacted) |
+| `имя <First> [Last]` / `пропустить` | Set profile name or skip avatar step during registration |
+| `отмена` | Cancel active login or pending contact creation |
+| `выход` | Log out and clear the MAX session |
+| `верификация` (`verify`) | Start interactive SAS key verification |
+| `чаты` | List synchronized MAX dialogs, groups, and channels |
+| `создать <target>` | Create portal room(s) by index, range, or name |
+| `скрыть <target>` | Remove Matrix portal only (chat remains in MAX) |
+| `выйти <target>` | Leave a group or channel in MAX |
+| `удалить <target>` + `подтвердить-удаление` | Delete a chat and its history in MAX (requires confirmation) |
+| `история <target> [count]` | Backfill message history into a portal |
+| `ссылка <target>` | Fetch invite link for a group or channel |
+| `онлайн <target>` | Show contact online status and last seen time |
+| `поиск <+7...>` | Find a MAX user by phone number |
+| `диалог <id \| @max_...>` | Open a 1:1 dialog by MAX user ID or ghost MXID |
+| `каналы [page]` | Browse recommended MAX channels |
+| `найти <query \| page>` | Search public channels, groups, and bots |
+| `вступить <index \| link>` | Join channel(s)/group(s) from search results or invite link |
+| `создать-группу <title>` / `создать-канал <title>` | Create a new group chat or public channel in MAX |
+| `синхронизация` | Re-sync Space and portal memberships |
+
+#### In-Portal Shortcut Commands (inside any bridged room)
+
+| Command | Description |
+|---|---|
+| `!история [count]` | Backfill history in the current room |
+| `!онлайн` | Show online status of the 1:1 dialog partner |
+| `!ссылка` | Get invite link for the current group/channel |
+| `!скрыть` | Hide/remove the Matrix room without leaving MAX |
+| `!выйти` | Leave the group/channel in MAX |
+| `!удалить` | Request deletion of the chat in MAX |
+| `очистить [count]` / `очистить все` | Clear message history in the current room |
+
+#### Admin Commands (`PermissionAdmin`)
+
+| Command | Description |
+|---|---|
+| `помощь админ` | Show administrator commands |
+| `конфиг` / `конфиг <key> <value>` / `конфиг перечитать` | Inspect, hot-update, or reload `config.yaml` |
+| `переподключить` | Force reconnect of the MAX gateway |
+| `обновить-ключи` | Re-trust devices, upload cross-signing keys, and share OTKs |
+| `обновить-аватары` | Force-refresh badged room avatars |
+| `очистить-все` / `удалить-все` | Soft-clear or purge all portal rooms |
+
+---
+
+## Troubleshooting & FAQ
+
+- **Startup fails with `invalid configuration: appservice.as_token ...`**:
+  Run the bridge with `-g -c /data/config.yaml -r /data/registration.yaml` or set real secrets in `config.yaml` / env vars. Placeholder secrets are intentionally rejected at startup.
+- **Permission denied writing to `/data` in Docker**:
+  The container runs as UID/GID `1000` (`mautrix`). Fix ownership on the host: `chown -R 1000:1000 ./data`.
+- **No rooms appear automatically after login**:
+  By default `sync.create_dms`, `sync.create_groups`, and `sync.create_channels` are `false`. Run `чаты` and `создать <number>` to bridge selected chats, or enable auto-creation in `config.yaml`.
+- **Element X cannot decrypt messages (`no session with given ID found`)**:
+  1. Ensure `de.sorunome.msc2409.push_ephemeral: true`, `push_ephemeral: true`, and `org.matrix.msc3202: true` are present in `registration.yaml`.
+  2. Run `верификация` in the control room to verify the bot device.
+  3. If the bot's crypto store was wiped or desynced from Synapse, restart once with `-reset-e2ee`.
+- **Enable verbose diagnostics**:
+  Set `LOG_LEVEL=debug` (or `logging.level: "debug"` in `config.yaml`) and optionally `logging.format: "json"` for log aggregators.
+
+---
+
+## Development & Using `pkg/maxgo`
+
+### Project Layout
+
+```text
+.
+├── cmd/mautrix-max/      # CLI entrypoint (-g/-c/-r, flock, graceful shutdown)
+├── pkg/maxgo/            # Reusable MAX binary WebSocket client library
+├── internal/
+│   ├── bridge/           # Matrix AppService bridge core, E2EE, media, CDP, commands
+│   ├── cache/            # Bounded thread-safe TTLCache[K, V]
+│   ├── formatting/       # MAX UTF-16 markup -> Matrix HTML formatter
+│   └── logging/          # Unified zerolog setup
+└── docs/                 # Architecture, MAX protocol, opcode reference, CDP auth flow
+```
+
+### Using `pkg/maxgo` as a Go Library
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/papaklim/mautrix-max/pkg/maxgo"
+)
+
+func main() {
+	client := maxgo.NewClient("", "")
+	client.SetAuth("<your_session_token>", 0)
+	client.OnPacket(func(pkt *maxgo.Packet) {
+		log.Printf("opcode=%d cmd=%d payload=%v", pkt.Opcode, pkt.Cmd, pkt.Payload)
+	})
+
+	if err := client.Connect(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.SendMessage(0, "Hello Saved Messages"); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+### Running Tests
+
+```bash
+go vet ./...
+go test -race -count=1 ./...
+```
+
+---
+
+## Documentation
+
+- [System Architecture](docs/architecture.md) — component diagram, multi-tenancy, database schema, E2EE & caching design.
+- [MAX Binary Protocol Specification](docs/protocol.md) — framing layout, MsgPack Ext 1, LZ4 compression, opcode overview.
+- [MAX Protocol Reverse Engineering Notes](docs/reverse-engineering.md) — detailed protocol findings, media flows, edge cases.
+- [Opcode Reference](docs/opcodes/README.md) — per-opcode payload schemas (`docs/opcodes/opcode_*.md`).
+- [CDP Web Auth & Registration Flow](docs/cdp-auth.md) — Headless Chromium captcha, SMS, 2FA, and registration flow.
+
+---
+
+## Disclaimer & License
+
+**Disclaimer**: This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or connected to MAX or VK. Use at your own risk and in compliance with the target platform's terms of service.
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for details.

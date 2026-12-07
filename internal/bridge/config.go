@@ -1,0 +1,450 @@
+package bridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"maunium.net/go/mautrix/id"
+)
+
+
+type HomeserverConfig struct {
+	Address    string `yaml:"address"`
+	Domain     string `yaml:"domain"`
+	AdminToken string `yaml:"admin_token"`
+}
+
+type AppserviceConfig struct {
+	Address     string `yaml:"address"`
+	ID          string `yaml:"id"`
+	BotLocal    string `yaml:"bot_local"`
+	BotDeviceID string `yaml:"bot_device_id"`
+	BotAvatar   string `yaml:"bot_avatar"`
+	ASToken     string `yaml:"as_token"`
+	HSToken     string `yaml:"hs_token"`
+}
+
+type MaxConfig struct {
+	WSURL      string `yaml:"ws_url"`
+	AppKey     string `yaml:"app_key"`
+	AppVersion string `yaml:"app_version,omitempty"`
+}
+
+type SyncConfig struct {
+	CreateDMs      bool `yaml:"create_dms"`
+	CreateGroups   bool `yaml:"create_groups"`
+	CreateChannels bool `yaml:"create_channels"`
+	Limit               int  `yaml:"limit"`
+	InitialHistoryCount int  `yaml:"initial_history_count"`
+}
+
+type EncryptionConfig struct {
+	Allow           bool   `yaml:"allow"`
+	Default         bool   `yaml:"default"`
+	Passphrase      string `yaml:"passphrase,omitempty"`
+	MinTrustLevel   string `yaml:"min_trust_level,omitempty"`
+	AllowKeySharing *bool  `yaml:"allow_key_sharing,omitempty"`
+}
+
+func (e EncryptionConfig) ParseMinTrustState() id.TrustState {
+	level := strings.TrimSpace(strings.ToLower(e.MinTrustLevel))
+	if level == "" || level == "unverified" || level == "unset" {
+		return id.TrustStateUnset
+	}
+	return id.ParseTrustState(level)
+}
+
+func (e EncryptionConfig) IsKeySharingAllowed() bool {
+	if e.AllowKeySharing == nil {
+		return false
+	}
+	return *e.AllowKeySharing
+}
+
+func redactSecret(secret string) string {
+	if secret == "" {
+		return "<empty>"
+	}
+	return fmt.Sprintf("<redacted len=%d>", len(secret))
+}
+
+func isPlaceholderSecret(val string) bool {
+	v := strings.TrimSpace(strings.ToLower(val))
+	switch v {
+	case "", "your_as_token_here", "your_hs_token_here", "max_as_token_secret_12345", "max_hs_token_secret_12345", "changeme", "change_me":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Config) ResolveCryptoPassphrase() string {
+	if envPass := strings.TrimSpace(os.Getenv("CRYPTO_PASSPHRASE")); envPass != "" {
+		return envPass
+	}
+	if c != nil {
+		return strings.TrimSpace(c.Bridge.Encryption.Passphrase)
+	}
+	return ""
+}
+
+func (c *Config) Validate() error {
+	return c.ValidateWithOverrides("", "")
+}
+
+func (c *Config) ValidateWithOverrides(homeserverURL, appserviceURL string) error {
+	if c == nil {
+		return fmt.Errorf("config is nil")
+	}
+
+	hsURL := strings.TrimSpace(os.Getenv("HOMESERVER_URL"))
+	if hsURL == "" {
+		hsURL = strings.TrimSpace(homeserverURL)
+	}
+	if hsURL == "" {
+		hsURL = strings.TrimSpace(c.Homeserver.Address)
+	}
+	if hsURL == "" {
+		return fmt.Errorf("homeserver.address (or HOMESERVER_URL) is required")
+	}
+
+	domain := strings.TrimSpace(os.Getenv("HOMESERVER_DOMAIN"))
+	if domain == "" {
+		domain = strings.TrimSpace(c.Homeserver.Domain)
+	}
+	if domain == "" {
+		return fmt.Errorf("homeserver.domain (or HOMESERVER_DOMAIN) is required")
+	}
+
+	asToken := strings.TrimSpace(os.Getenv("APPSERVICE_AS_TOKEN"))
+	if asToken == "" {
+		asToken = strings.TrimSpace(c.Appservice.ASToken)
+	}
+	if isPlaceholderSecret(asToken) {
+		return fmt.Errorf("appservice.as_token (or APPSERVICE_AS_TOKEN) must be set to a real secret token")
+	}
+
+	hsToken := strings.TrimSpace(os.Getenv("APPSERVICE_HS_TOKEN"))
+	if hsToken == "" {
+		hsToken = strings.TrimSpace(c.Appservice.HSToken)
+	}
+	if isPlaceholderSecret(hsToken) {
+		return fmt.Errorf("appservice.hs_token (or APPSERVICE_HS_TOKEN) must be set to a real secret token")
+	}
+
+	dbURI := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURI == "" {
+		dbURI = strings.TrimSpace(c.Bridge.Database)
+	}
+	if dbURI == "" {
+		return fmt.Errorf("bridge.database (or DATABASE_URL) is required")
+	}
+
+	if c.Bridge.Encryption.Allow {
+		pass := c.ResolveCryptoPassphrase()
+		if isPlaceholderSecret(pass) || pass == "mautrix-max-db-key-secret-12345" {
+			return fmt.Errorf("bridge.encryption.passphrase (or CRYPTO_PASSPHRASE) must be set when encryption is enabled")
+		}
+	}
+
+	return nil
+}
+
+type BridgeConfig struct {
+	Database              string            `yaml:"database"`
+	Permissions           map[string]string `yaml:"permissions"`
+	Encryption            EncryptionConfig  `yaml:"encryption"`
+	AvatarBadge           bool              `yaml:"avatar_badge"`
+	DisplayNameSuffix     string            `yaml:"displayname_suffix"`
+	DisconnectNoticeDelay time.Duration     `yaml:"disconnect_notice_delay"`
+	MaxVideoSizeMB        int               `yaml:"max_video_size_mb"`
+	MaxVideoDuration      time.Duration     `yaml:"max_video_duration"`
+	PreserveDeletedMessages bool              `yaml:"preserve_deleted_messages"`
+}
+
+type LoggingConfig struct {
+	Level  string `yaml:"level,omitempty"`
+	Format string `yaml:"format,omitempty"`
+}
+
+type Config struct {
+	Homeserver HomeserverConfig `yaml:"homeserver"`
+	Appservice AppserviceConfig `yaml:"appservice"`
+	Bridge     BridgeConfig     `yaml:"bridge"`
+	Logging    LoggingConfig    `yaml:"logging,omitempty"`
+	MAX        MaxConfig        `yaml:"max"`
+	Sync       SyncConfig       `yaml:"sync"`
+}
+
+type configYAML struct {
+	Homeserver HomeserverConfig `yaml:"homeserver"`
+	Appservice AppserviceConfig `yaml:"appservice"`
+	Bridge     bridgeConfigYAML `yaml:"bridge"`
+	Logging    LoggingConfig    `yaml:"logging,omitempty"`
+	MAX        MaxConfig        `yaml:"max"`
+	Sync       SyncConfig       `yaml:"sync"`
+}
+
+type bridgeConfigYAML struct {
+	Database                string            `yaml:"database"`
+	Permissions             map[string]string `yaml:"permissions"`
+	Encryption              EncryptionConfig  `yaml:"encryption"`
+	AvatarBadge             bool              `yaml:"avatar_badge"`
+	DisplayNameSuffix       string            `yaml:"displayname_suffix"`
+	DisconnectNoticeDelay   string            `yaml:"disconnect_notice_delay"`
+	MaxVideoSizeMB          int               `yaml:"max_video_size_mb"`
+	MaxVideoDuration        string            `yaml:"max_video_duration"`
+	PreserveDeletedMessages bool              `yaml:"preserve_deleted_messages"`
+}
+
+var (
+	AppConfig  Config
+	configLock sync.RWMutex
+	configPath string
+)
+
+func LoadConfig(path string) error {
+	configLock.Lock()
+	defer configLock.Unlock()
+
+	configPath = path
+
+	// Значения по умолчанию
+	AppConfig.Bridge.PreserveDeletedMessages = true
+	AppConfig.Bridge.AvatarBadge = true
+	AppConfig.Bridge.DisconnectNoticeDelay = 30 * time.Second
+	AppConfig.Bridge.MaxVideoSizeMB = 50
+	AppConfig.Bridge.MaxVideoDuration = 10 * time.Minute
+	AppConfig.Sync.Limit = 20
+	AppConfig.Sync.InitialHistoryCount = 10
+	AppConfig.Logging.Level = "info"
+	AppConfig.Logging.Format = "console"
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("[Config] Could not read %s: %v (using defaults)", path, err)
+		return err
+	}
+
+	if err := yaml.Unmarshal(data, &AppConfig); err != nil {
+		log.Printf("[Config] Error unmarshaling %s: %v", path, err)
+		return err
+	}
+
+	if AppConfig.Bridge.DisconnectNoticeDelay <= 0 {
+		AppConfig.Bridge.DisconnectNoticeDelay = 30 * time.Second
+	}
+	if AppConfig.Bridge.MaxVideoSizeMB <= 0 {
+		AppConfig.Bridge.MaxVideoSizeMB = 50
+	}
+	if AppConfig.Bridge.MaxVideoDuration <= 0 {
+		AppConfig.Bridge.MaxVideoDuration = 10 * time.Minute
+	}
+	if AppConfig.Appservice.BotDeviceID == "" {
+		AppConfig.Appservice.BotDeviceID = "MAX_BRIDGE_BOT"
+	}
+	if AppConfig.Sync.Limit <= 0 {
+		AppConfig.Sync.Limit = 20
+	}
+	if AppConfig.Sync.InitialHistoryCount <= 0 {
+		AppConfig.Sync.InitialHistoryCount = 10
+	}
+
+	log.Printf("[Config] Loaded configuration from %s (preserve_deleted=%t, avatar_badge=%t, max_video=%dMB)",
+		path, AppConfig.Bridge.PreserveDeletedMessages, AppConfig.Bridge.AvatarBadge, AppConfig.Bridge.MaxVideoSizeMB)
+	return nil
+}
+
+func ReloadConfig() error {
+	configLock.RLock()
+	p := configPath
+	configLock.RUnlock()
+
+	if p == "" {
+		p = "config.yaml"
+	}
+	return LoadConfig(p)
+}
+
+func SaveConfig(path string) error {
+	configLock.Lock()
+	defer configLock.Unlock()
+
+	if path == "" {
+		path = configPath
+	}
+	if path == "" {
+		path = "config.yaml"
+	}
+
+	cfgYAML := configYAML{
+		Homeserver: AppConfig.Homeserver,
+		Appservice: AppConfig.Appservice,
+		Bridge: bridgeConfigYAML{
+			Database:                AppConfig.Bridge.Database,
+			Permissions:             AppConfig.Bridge.Permissions,
+			Encryption:              AppConfig.Bridge.Encryption,
+			AvatarBadge:             AppConfig.Bridge.AvatarBadge,
+			DisplayNameSuffix:       AppConfig.Bridge.DisplayNameSuffix,
+			DisconnectNoticeDelay:   AppConfig.Bridge.DisconnectNoticeDelay.String(),
+			MaxVideoSizeMB:          AppConfig.Bridge.MaxVideoSizeMB,
+			MaxVideoDuration:        AppConfig.Bridge.MaxVideoDuration.String(),
+			PreserveDeletedMessages: AppConfig.Bridge.PreserveDeletedMessages,
+		},
+		Logging: AppConfig.Logging,
+		MAX:     AppConfig.MAX,
+		Sync:    AppConfig.Sync,
+	}
+
+	data, err := yaml.Marshal(&cfgYAML)
+	if err != nil {
+		return fmt.Errorf("failed to marshal config to yaml: %w", err)
+	}
+
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return fmt.Errorf("failed to write tmp config: %w", err)
+	}
+
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("failed to replace config file: %w", err)
+	}
+
+	log.Printf("[Config] Successfully saved updated configuration to %s", path)
+	return nil
+}
+
+func GetAdminLocalpart() string {
+	if u := os.Getenv("MAX_ADMIN_USER"); u != "" {
+		return u
+	}
+	if AppConfig.Bridge.Permissions != nil {
+		for key, level := range AppConfig.Bridge.Permissions {
+			if strings.ToLower(level) == "admin" && strings.HasPrefix(key, "@") {
+				parts := strings.SplitN(key[1:], ":", 2)
+				if len(parts) == 2 && parts[0] != "" {
+					return parts[0]
+				}
+			}
+		}
+	}
+	return "admin"
+}
+
+func GetAdminMXID() id.UserID {
+	if AppConfig.Bridge.Permissions != nil {
+		for key, level := range AppConfig.Bridge.Permissions {
+			if strings.ToLower(level) == "admin" && strings.HasPrefix(key, "@") {
+				return id.UserID(key)
+			}
+		}
+	}
+	domain := AppConfig.Homeserver.Domain
+	if as != nil && as.HomeserverDomain != "" {
+		domain = as.HomeserverDomain
+	}
+	if domain == "" {
+		domain = DefaultHomeserverDomain
+	}
+	return id.UserID(fmt.Sprintf("@%s:%s", GetAdminLocalpart(), domain))
+}
+
+func GetBotAvatarMXC() string {
+	if AppConfig.Appservice.BotAvatar != "" {
+		return AppConfig.Appservice.BotAvatar
+	}
+	return BotAvatarMXC
+}
+
+type SessionData struct {
+	Token    string `json:"token"`
+	ViewerID int64  `json:"viewer_id"`
+	DeviceID string `json:"device_id,omitempty"`
+}
+
+// PortalEntry хранит данные об одном портальном чате
+type PortalEntry struct {
+	RoomID       id.RoomID `json:"room_id"`
+	Title        string    `json:"title,omitempty"`
+	Avatar       string    `json:"avatar,omitempty"`
+	BadgedAvatar string    `json:"badged_avatar,omitempty"`
+	Topic        string    `json:"topic,omitempty"`
+	ChatType     string    `json:"chat_type,omitempty"`
+	FirstMsgID   int64     `json:"first_msg_id,omitempty"`
+	LastMsgID    int64     `json:"last_msg_id,omitempty"`
+	GhostAvatar  string    `json:"ghost_avatar,omitempty"`
+	Ignored      bool      `json:"ignored,omitempty"`
+}
+
+
+func getDataFilePath(filename string) string {
+	if dir := os.Getenv("DATA_DIR"); dir != "" {
+		return dir + "/" + filename
+	}
+	if _, err := os.Stat("/data"); err == nil {
+		return "/data/" + filename
+	}
+	return filename
+}
+
+func loadGhostAvatars() {
+	data, err := os.ReadFile(getDataFilePath("ghost_avatars.json"))
+	if err != nil {
+		return
+	}
+	var avatars map[int64]string
+	if err := json.Unmarshal(data, &avatars); err == nil {
+		for uid, av := range avatars {
+			ghostAvatars.Store(uid, av)
+			if globalDB != nil {
+				_ = globalDB.SaveContact(uid, "", av)
+			}
+		}
+		log.Printf("[Ghost Avatars] Migrated %d cached ghost avatars to DB", len(avatars))
+		_ = os.Rename(getDataFilePath("ghost_avatars.json"), getDataFilePath("ghost_avatars.json.bak"))
+	}
+}
+
+func loadContactsFromDB() {
+	if globalDB == nil {
+		return
+	}
+	contacts, err := globalDB.GetAllContacts()
+	if err != nil {
+		log.Printf("[Contacts] Failed to load contacts from DB: %v", err)
+		return
+	}
+	loadedNames := 0
+	for uid, c := range contacts {
+		if c.DisplayName != "" {
+			contactNames.Store(uid, c.DisplayName)
+			formattedName := c.DisplayName
+			if AppConfig.Bridge.DisplayNameSuffix != "" {
+				formattedName = fmt.Sprintf("%s %s", c.DisplayName, AppConfig.Bridge.DisplayNameSuffix)
+			}
+			ghostDisplayNames.Store(uid, formattedName)
+			loadedNames++
+		}
+		if c.AvatarURL != "" {
+			ghostAvatars.Store(uid, c.AvatarURL)
+		}
+		if c.AvatarMXC != "" {
+			ghostAvatarMXCs.Store(uid, c.AvatarMXC)
+		}
+		if c.PresenceStatus != 0 || !c.LastSeen.IsZero() || !c.PresenceUpdatedAt.IsZero() {
+			ghostPresenceCache.Store(uid, &presenceEntry{
+				status:     c.PresenceStatus,
+				seen:       c.LastSeen,
+				lastUpdate: c.PresenceUpdatedAt,
+			})
+		}
+	}
+	log.Printf("[Contacts] Loaded %d contacts (%d with display names) from DB", len(contacts), loadedNames)
+}

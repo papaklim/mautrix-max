@@ -1,0 +1,38 @@
+# Binaries
+*-bin
+*.bin
+mautrix-max-bin
+test-e2e-bin
+debug-cdp-bin
+/tmp/*
+
+# Secrets & Configs with tokens
+config.yaml
+registration.yaml
+mautrix-max/config.yaml
+
+# Databases & local state
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+crypto.db
+session.json
+portals.json
+*.bak
+data/
+
+# Logs & Debugging
+*.log
+debug_*
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# IDE, Agents & Node
+.agents/
+.idea/
+.vscode/
+node_modules/

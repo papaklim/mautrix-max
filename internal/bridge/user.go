@@ -1,0 +1,879 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/papaklim/mautrix-max/pkg/maxgo"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/id"
+)
+
+type PendingAuthInfo struct {
+	Phone     string
+	Token     string
+	DeviceID  string
+	CreatedAt time.Time
+}
+
+type PendingChatDeletion struct {
+	ChatID    int64
+	RoomID    id.RoomID
+	Title     string
+	ExpiresAt time.Time
+}
+
+type OutboxType string
+
+const (
+	OutboxTypeText     OutboxType = "TEXT"
+	OutboxTypeReply    OutboxType = "REPLY"
+	OutboxTypeEdit     OutboxType = "EDIT"
+	OutboxTypeLocation OutboxType = "LOCATION"
+	OutboxTypeReaction OutboxType = "REACTION"
+)
+
+type OutboxItem struct {
+	Type        OutboxType
+	ChatID      int64
+	Text        string
+	ReplyToID   int64
+	MaxMsgID    int64
+	Emoji       string
+	Attaches    []map[string]interface{}
+	MatrixEvtID id.EventID
+	RoomID      id.RoomID
+	CreatedAt   time.Time
+}
+
+type User struct {
+	MXID id.UserID
+	DB   *Database
+
+	// Базовые данные пользователя
+	MaxViewerID   int64
+	Phone         string
+	Token         string
+	DeviceID      string
+	ControlRoomID id.RoomID
+	SpaceRoomID   id.RoomID
+	IsAuthed      bool
+
+	// Сетевой клиент MAX для данного пользователя
+	MaxClient *maxgo.Client
+
+	// In-memory кэш порталов пользователя
+	PortalRooms         map[int64]id.RoomID
+	PortalTitles        map[int64]string
+	PortalAvatars       map[int64]string
+	PortalBadgedAvatars map[int64]string
+	PortalAvatarHashes  map[int64]string
+	PortalTopics        map[int64]string
+	PortalChatTypes     map[int64]string
+	PortalCanWrite      map[int64]bool
+	PortalFirstMsgID    map[int64]int64
+	PortalLastMsgID     map[int64]int64
+	PortalIgnored       map[int64]bool
+	PortalLastEvent     map[int64]id.EventID
+	PortalLinks         map[int64]string
+
+	// Сопоставления и временные данные
+	SentCIDs         sync.Map // CID (int64) -> sentMessageInfo
+	ChatToUserID     sync.Map // ChatID (int64) -> UserID (int64)
+	ContactNames     sync.Map // UserID (int64) -> string
+	PendingSMSAuth   *PendingAuthInfo
+
+	// Очередь исходящих сообщений с автоповтором (Outbox)
+	outboxQueue []OutboxItem
+	outboxMu    sync.Mutex
+
+	ListChatsReplyRoom id.RoomID
+
+	// Персональный индекс списка чатов для команды "чаты"
+	ChatListIndex   []int64
+	ChatListIndexMu sync.RWMutex
+	disconnectTimer    *time.Timer
+	disconnectNotified bool
+
+	// Запрос на подтверждение удаления чата в MAX
+	PendingDeletion *PendingChatDeletion
+
+	postAuthMu sync.Mutex
+	mu         sync.RWMutex
+}
+
+func NewUser(dbUser *DBUser, db *Database) *User {
+	u := &User{
+		MXID:                dbUser.MXID,
+		DB:                  db,
+		MaxViewerID:         dbUser.MaxViewerID,
+		Phone:               dbUser.Phone,
+		Token:               dbUser.Token,
+		DeviceID:            dbUser.DeviceID,
+		ControlRoomID:       dbUser.ControlRoomID,
+		SpaceRoomID:         dbUser.SpaceRoomID,
+		IsAuthed:            dbUser.IsAuthed || (dbUser.Token != "" && dbUser.MaxViewerID != 0),
+		PortalRooms:         make(map[int64]id.RoomID),
+		PortalTitles:        make(map[int64]string),
+		PortalAvatars:       make(map[int64]string),
+		PortalBadgedAvatars: make(map[int64]string),
+		PortalAvatarHashes:  make(map[int64]string),
+		PortalTopics:        make(map[int64]string),
+		PortalChatTypes:     make(map[int64]string),
+		PortalCanWrite:      make(map[int64]bool),
+		PortalFirstMsgID:    make(map[int64]int64),
+		PortalLastMsgID:     make(map[int64]int64),
+		PortalIgnored:       make(map[int64]bool),
+		PortalLastEvent:     make(map[int64]id.EventID),
+		PortalLinks:         make(map[int64]string),
+	}
+
+	u.loadPortals()
+	return u
+}
+
+func (u *User) loadPortals() {
+	if u.DB == nil {
+		return
+	}
+	portals, err := u.DB.GetAllPortalsForUser(u.MXID)
+	if err != nil {
+		log.Printf("[User %s] Error loading portals: %v", u.MXID, err)
+		return
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, p := range portals {
+		u.PortalRooms[p.ChatID] = p.RoomID
+		SetRoomChatIDMapping(p.RoomID, p.ChatID)
+		if p.Title != "" {
+			u.PortalTitles[p.ChatID] = p.Title
+		}
+		if p.Avatar != "" {
+			u.PortalAvatars[p.ChatID] = p.Avatar
+		}
+		if p.AvatarHash != "" {
+			u.PortalAvatarHashes[p.ChatID] = p.AvatarHash
+		}
+		if p.BadgedAvatar != "" {
+			u.PortalBadgedAvatars[p.ChatID] = p.BadgedAvatar
+			if p.RoomID != "" {
+				currentRoomAvatars.Store(p.RoomID, p.BadgedAvatar)
+			}
+			targetID := resolveTargetUserID(u, p.ChatID)
+			if p.Avatar != "" {
+				cleanURL := normalizeAvatarURL(p.Avatar)
+				if cleanURL != "" {
+					urlKey := fmt.Sprintf("badge:url:%d:%s:%s", targetID, cleanURL, p.Title)
+					badgedMXCCache.Store(urlKey, p.BadgedAvatar)
+				}
+			}
+			if p.AvatarHash != "" {
+				hashKey := fmt.Sprintf("badge:hash:%d:%s:%s", targetID, p.AvatarHash, p.Title)
+				badgedMXCCache.Store(hashKey, p.BadgedAvatar)
+			}
+		}
+		if p.Topic != "" {
+			u.PortalTopics[p.ChatID] = p.Topic
+		}
+		if p.ChatType != "" {
+			u.PortalChatTypes[p.ChatID] = p.ChatType
+		}
+		u.PortalFirstMsgID[p.ChatID] = p.FirstMsgID
+		u.PortalLastMsgID[p.ChatID] = p.LastMsgID
+		u.PortalIgnored[p.ChatID] = p.Ignored
+	}
+	log.Printf("[User %s] Loaded %d portals from database.", u.MXID, len(portals))
+}
+
+// saveToDBLocked сохраняет состояние пользователя в базу данных.
+// Предполагает, что вызывающий код уже захватил u.mu (Lock или RLock).
+func (u *User) saveToDBLocked() error {
+	if u.DB == nil {
+		return nil
+	}
+	isAuthed := u.IsAuthed
+	if !isAuthed && u.Token != "" && u.MaxViewerID != 0 {
+		isAuthed = true
+		u.IsAuthed = true
+	}
+	dbUser := &DBUser{
+		MXID:          u.MXID,
+		MaxViewerID:   u.MaxViewerID,
+		Phone:         u.Phone,
+		Token:         u.Token,
+		DeviceID:      u.DeviceID,
+		ControlRoomID: u.ControlRoomID,
+		SpaceRoomID:   u.SpaceRoomID,
+		IsAuthed:      isAuthed,
+	}
+	return u.DB.SaveUser(dbUser)
+}
+
+func (u *User) SaveToDB() error {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.saveToDBLocked()
+}
+
+func (u *User) GetPortalRoom(chatID int64) id.RoomID {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if rid, ok := u.PortalRooms[chatID]; ok && rid != "" {
+		return rid
+	}
+	if rid, ok := u.PortalRooms[-chatID]; ok && rid != "" {
+		return rid
+	}
+	return ""
+}
+
+func (u *User) GetPortalTitle(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if t, ok := u.PortalTitles[chatID]; ok && t != "" {
+		return t
+	}
+	if t, ok := u.PortalTitles[-chatID]; ok && t != "" {
+		return t
+	}
+	return ""
+}
+
+func (u *User) GetPortalAvatar(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if a, ok := u.PortalAvatars[chatID]; ok && a != "" {
+		return a
+	}
+	if a, ok := u.PortalAvatars[-chatID]; ok && a != "" {
+		return a
+	}
+	return ""
+}
+
+func (u *User) GetPortalBadgedAvatar(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if ba, ok := u.PortalBadgedAvatars[chatID]; ok && ba != "" {
+		return ba
+	}
+	if ba, ok := u.PortalBadgedAvatars[-chatID]; ok && ba != "" {
+		return ba
+	}
+	return ""
+}
+
+func (u *User) GetPortalTopic(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if tp, ok := u.PortalTopics[chatID]; ok && tp != "" {
+		return tp
+	}
+	if tp, ok := u.PortalTopics[-chatID]; ok && tp != "" {
+		return tp
+	}
+	return ""
+}
+
+func (u *User) GetPortalChatType(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if ct, ok := u.PortalChatTypes[chatID]; ok && ct != "" {
+		return ct
+	}
+	if ct, ok := u.PortalChatTypes[-chatID]; ok && ct != "" {
+		return ct
+	}
+	return ""
+}
+
+func (u *User) GetPortalLink(chatID int64) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.PortalLinks == nil {
+		return ""
+	}
+	if l, ok := u.PortalLinks[chatID]; ok && l != "" {
+		return l
+	}
+	if l, ok := u.PortalLinks[-chatID]; ok && l != "" {
+		return l
+	}
+	return ""
+}
+
+func (u *User) SetPortalLink(chatID int64, link string) {
+	if u == nil || link == "" {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.PortalLinks == nil {
+		u.PortalLinks = make(map[int64]string)
+	}
+	u.PortalLinks[chatID] = link
+	if chatID < 0 {
+		u.PortalLinks[-chatID] = link
+	} else if chatID > 0 {
+		u.PortalLinks[-chatID] = link
+	}
+}
+
+func (u *User) GetChatIDByRoomID(roomID id.RoomID) int64 {
+	if u == nil || roomID == "" {
+		return 0
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	for cid, rid := range u.PortalRooms {
+		if rid == roomID {
+			return cid
+		}
+	}
+	return 0
+}
+
+func (u *User) SavePortal(chatID int64) {
+	if u.DB == nil {
+		return
+	}
+	u.mu.RLock()
+	p := &DBPortal{
+		ChatID:       chatID,
+		ReceiverMXID: u.MXID,
+		RoomID:       u.PortalRooms[chatID],
+		Title:        u.PortalTitles[chatID],
+		Avatar:       u.PortalAvatars[chatID],
+		BadgedAvatar: u.PortalBadgedAvatars[chatID],
+		AvatarHash:   u.PortalAvatarHashes[chatID],
+		Topic:        u.PortalTopics[chatID],
+		ChatType:     u.PortalChatTypes[chatID],
+		FirstMsgID:   u.PortalFirstMsgID[chatID],
+		LastMsgID:    u.PortalLastMsgID[chatID],
+		Ignored:      u.PortalIgnored[chatID],
+	}
+	u.mu.RUnlock()
+	if p.RoomID != "" {
+		SetRoomChatIDMapping(p.RoomID, p.ChatID)
+	}
+	_ = u.DB.SavePortal(p)
+}
+
+func (u *User) DeletePortal(chatID int64) {
+	u.mu.Lock()
+	rID := u.PortalRooms[chatID]
+	delete(u.PortalRooms, chatID)
+	delete(u.PortalTitles, chatID)
+	delete(u.PortalAvatars, chatID)
+	delete(u.PortalBadgedAvatars, chatID)
+	delete(u.PortalAvatarHashes, chatID)
+	delete(u.PortalTopics, chatID)
+	delete(u.PortalChatTypes, chatID)
+	delete(u.PortalFirstMsgID, chatID)
+	delete(u.PortalLastMsgID, chatID)
+	delete(u.PortalIgnored, chatID)
+
+	negID := -chatID
+	if rIDNeg := u.PortalRooms[negID]; rIDNeg != "" {
+		if rID == "" {
+			rID = rIDNeg
+		}
+		DeleteRoomChatIDMapping(rIDNeg)
+	}
+	delete(u.PortalRooms, negID)
+	delete(u.PortalTitles, negID)
+	delete(u.PortalAvatars, negID)
+	delete(u.PortalBadgedAvatars, negID)
+	delete(u.PortalTopics, negID)
+	delete(u.PortalChatTypes, negID)
+	delete(u.PortalFirstMsgID, negID)
+	delete(u.PortalLastMsgID, negID)
+	delete(u.PortalIgnored, negID)
+	u.mu.Unlock()
+
+	if rID != "" {
+		DeleteRoomChatIDMapping(rID)
+	}
+
+	if u.DB != nil {
+		_ = u.DB.DeletePortal(chatID, u.MXID)
+		_ = u.DB.DeletePortal(negID, u.MXID)
+	}
+}
+
+func (u *User) ClearPortals() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	for _, rID := range u.PortalRooms {
+		if rID != "" {
+			DeleteRoomChatIDMapping(rID)
+		}
+	}
+	u.PortalRooms = make(map[int64]id.RoomID)
+	u.PortalTitles = make(map[int64]string)
+	u.PortalAvatars = make(map[int64]string)
+	u.PortalBadgedAvatars = make(map[int64]string)
+	u.PortalTopics = make(map[int64]string)
+	u.PortalChatTypes = make(map[int64]string)
+	u.PortalFirstMsgID = make(map[int64]int64)
+	u.PortalLastMsgID = make(map[int64]int64)
+	u.PortalIgnored = make(map[int64]bool)
+	u.PortalLastEvent = make(map[int64]id.EventID)
+	u.mu.Unlock()
+
+	if u.DB != nil {
+		_ = u.DB.DeleteAllPortalsForUser(u.MXID)
+	}
+}
+
+
+// ----------------- Жизненный цикл клиента MAX -----------------
+
+func (u *User) StartClient(ctx context.Context) error {
+	u.mu.Lock()
+	if u.MaxClient != nil {
+		if u.MaxClient.IsConnected() {
+			u.mu.Unlock()
+			return nil
+		}
+		log.Printf("[User %s] Closing existing offline/reconnecting client before starting new one...", u.MXID)
+		_ = u.MaxClient.Close()
+		u.MaxClient = nil
+	}
+
+	wsURL := AppConfig.MAX.WSURL
+	if wsURL == "" {
+		wsURL = maxgo.DefaultWSURL
+	}
+	appKey := AppConfig.MAX.AppKey
+	if appKey == "" {
+		appKey = maxgo.DefaultAppKey
+	}
+
+	if u.DeviceID == "" {
+		u.DeviceID = generateMaxDeviceID()
+		_ = u.saveToDBLocked()
+	}
+
+	client := maxgo.NewClient(wsURL, appKey)
+	if AppConfig.MAX.AppVersion != "" {
+		client.SetAppVersion(AppConfig.MAX.AppVersion)
+	}
+	client.SetMaxDeviceID(u.DeviceID)
+	if u.Token != "" {
+		client.SetAuth(u.Token, u.MaxViewerID)
+	}
+
+	u.MaxClient = client
+	u.mu.Unlock()
+
+	client.OnDisconnect = func() {
+		log.Printf("[User %s] Disconnected from MAX WebSocket", u.MXID)
+		delay := AppConfig.Bridge.DisconnectNoticeDelay
+		if delay <= 0 {
+			delay = 30 * time.Second
+		}
+		u.mu.Lock()
+		// Запускаем таймер только если он еще не тикает и уведомление еще не было отправлено.
+		// При повторных кратковременных обрывах не сбрасываем флаг disconnectNotified,
+		// чтобы OnConnect гарантированно отправил уведомление об успешном восстановлении связи.
+		if !u.disconnectNotified && u.disconnectTimer == nil {
+			u.disconnectTimer = time.AfterFunc(delay, func() {
+				u.mu.Lock()
+				u.disconnectNotified = true
+				u.disconnectTimer = nil
+				u.mu.Unlock()
+				ctrlRoom := u.GetControlRoom()
+				if ctrlRoom != "" {
+					sendEncryptedNotice(context.Background(), ctrlRoom, "Потеряно соединение с сервером MAX. Выполняется фоновое переподключение...")
+				}
+			})
+		}
+		u.mu.Unlock()
+	}
+	client.OnConnect = func() {
+		log.Printf("[User %s] Connected to MAX WebSocket!", u.MXID)
+		u.mu.Lock()
+		wasNotified := u.disconnectNotified
+		if u.disconnectTimer != nil {
+			u.disconnectTimer.Stop()
+			u.disconnectTimer = nil
+		}
+		u.disconnectNotified = false
+		u.mu.Unlock()
+
+		if wasNotified {
+			ctrlRoom := u.GetControlRoom()
+			if ctrlRoom != "" {
+				sendEncryptedNotice(context.Background(), ctrlRoom, "Соединение с сервером MAX успешно восстановлено.")
+			}
+		} else {
+			log.Printf("[User %s] Reconnected within grace period (%v), disconnect notice suppressed", u.MXID, AppConfig.Bridge.DisconnectNoticeDelay)
+		}
+
+		go u.FlushOutbox(context.Background())
+		go u.RunPostAuthSync(context.Background(), nil)
+	}
+
+	// Регистрация роутера пакетов с контекстом пользователя (асинхронно, чтобы не блокировать readLoop)
+	client.OnPacket(func(pkt *maxgo.Packet) {
+		go func(p *maxgo.Packet) {
+			timeout := 30 * time.Second
+			if p.Opcode == maxgo.OpcodeGetMessages || p.Opcode == 33 || p.Opcode == 49 {
+				timeout = 3 * time.Minute
+			}
+			pktCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			RouteUserPacket(pktCtx, u, p)
+		}(pkt)
+	})
+
+	log.Printf("[User %s] Connecting MAX WebSocket client (ViewerID: %d, Token len: %d)...", u.MXID, u.MaxViewerID, len(u.Token))
+	go func() {
+		if err := client.Connect(context.Background()); err != nil {
+			log.Printf("[User %s] WebSocket connection ended with: %v", u.MXID, err)
+		}
+	}()
+
+	// Запуск фонового воркера повторной отправки из очереди
+	go u.startOutboxWorker(ctx)
+
+	return nil
+}
+
+func (u *User) EnqueueOutbox(item OutboxItem) {
+	u.outboxMu.Lock()
+	defer u.outboxMu.Unlock()
+	item.CreatedAt = time.Now()
+	u.outboxQueue = append(u.outboxQueue, item)
+	log.Printf("[User %s Outbox] Enqueued %s message for ChatID=%d (queue size: %d)", u.MXID, item.Type, item.ChatID, len(u.outboxQueue))
+}
+
+func (u *User) FlushOutbox(ctx context.Context) {
+	u.outboxMu.Lock()
+	if len(u.outboxQueue) == 0 {
+		u.outboxMu.Unlock()
+		return
+	}
+	items := make([]OutboxItem, len(u.outboxQueue))
+	copy(items, u.outboxQueue)
+	u.outboxQueue = nil
+	u.outboxMu.Unlock()
+
+	u.mu.RLock()
+	client := u.MaxClient
+	u.mu.RUnlock()
+
+	if client == nil || !client.IsConnected() {
+		// Возвращаем в очередь, если еще не подключились
+		u.outboxMu.Lock()
+		u.outboxQueue = append(items, u.outboxQueue...)
+		u.outboxMu.Unlock()
+		return
+	}
+
+	log.Printf("[User %s Outbox] Flushing %d queued messages...", u.MXID, len(items))
+	var failed []OutboxItem
+	for _, item := range items {
+		if time.Since(item.CreatedAt) > 30*time.Second {
+			log.Printf("[User %s Outbox] Dropping expired message for ChatID=%d (age: %v)", u.MXID, item.ChatID, time.Since(item.CreatedAt))
+			if item.RoomID != "" {
+				sendEncryptedNotice(ctx, item.RoomID, "Не удалось доставить сообщение в MAX: превышено время ожидания соединения.")
+			}
+			continue
+		}
+
+		var sentCID int64
+		var err error
+		if item.Type != OutboxTypeReaction {
+			sentCID = client.NextCID()
+			registerOutgoingCID(sentCID, item.MatrixEvtID)
+		}
+		switch item.Type {
+		case OutboxTypeText:
+			_, err = client.SendMessageCID(item.ChatID, sentCID, item.Text)
+		case OutboxTypeReply:
+			_, err = client.SendMessageWithReplyCID(item.ChatID, sentCID, item.Text, item.ReplyToID)
+		case OutboxTypeEdit:
+			_, err = client.EditMessageCID(item.ChatID, sentCID, item.MaxMsgID, item.Text)
+		case OutboxTypeLocation:
+			_, err = client.SendMessageWithAttachesCID(item.ChatID, sentCID, "", item.Attaches)
+		case OutboxTypeReaction:
+			err = client.SendReaction(item.ChatID, item.MaxMsgID, item.Emoji)
+		}
+
+		if err != nil {
+			rollbackOutgoingCID(sentCID)
+			log.Printf("[User %s Outbox] Error sending %s to ChatID=%d: %v", u.MXID, item.Type, item.ChatID, err)
+			failed = append(failed, item)
+		} else {
+			log.Printf("[User %s Outbox SUCCESS] Sent %s to MAX ChatID=%d (CID: %d)", u.MXID, item.Type, item.ChatID, sentCID)
+		}
+	}
+
+	if len(failed) > 0 {
+		u.outboxMu.Lock()
+		u.outboxQueue = append(failed, u.outboxQueue...)
+		u.outboxMu.Unlock()
+	}
+}
+
+func (u *User) startOutboxWorker(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			u.mu.RLock()
+			online := u.MaxClient != nil && u.MaxClient.IsConnected()
+			u.mu.RUnlock()
+			if online {
+				u.FlushOutbox(ctx)
+			}
+		}
+	}
+}
+
+func (u *User) StopClient() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.MaxClient != nil {
+		u.MaxClient.Close()
+		u.MaxClient = nil
+	}
+}
+
+func (u *User) Logout(ctx context.Context) {
+	u.StopClient()
+	u.mu.Lock()
+	u.Token = ""
+	u.MaxViewerID = 0
+	u.IsAuthed = false
+	_ = u.saveToDBLocked()
+	u.mu.Unlock()
+	log.Printf("[User %s] Logged out successfully.", u.MXID)
+}
+
+func (u *User) GetControlRoom() id.RoomID {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.ControlRoomID
+}
+
+// EnsureControlRoom возвращает существующую комнату управления (DM с ботом) либо создает новую.
+func (u *User) EnsureControlRoom(ctx context.Context) id.RoomID {
+	if u == nil {
+		return ""
+	}
+	ctrl := u.GetControlRoom()
+	if ctrl != "" {
+		return ctrl
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ControlRoomID != "" {
+		return u.ControlRoomID
+	}
+	if as == nil {
+		return ""
+	}
+	req := &mautrix.ReqCreateRoom{
+		Name:       "MAX Bridge",
+		Topic:      "Управление мостом MAX",
+		Visibility: "private",
+		IsDirect:   true,
+		Invite:     []id.UserID{u.MXID},
+	}
+	newRoom, err := as.BotIntent().CreateRoom(ctx, req)
+	if err != nil {
+		log.Printf("[EnsureControlRoom Error] Failed to create DM for %s: %v", u.MXID, err)
+		return ""
+	}
+	u.ControlRoomID = newRoom.RoomID
+	_ = u.saveToDBLocked()
+	log.Printf("[EnsureControlRoom] Created new control room %s for %s", newRoom.RoomID, u.MXID)
+	return newRoom.RoomID
+}
+
+func (u *User) SetControlRoom(rID id.RoomID) {
+	u.mu.Lock()
+	u.ControlRoomID = rID
+	u.mu.Unlock()
+	_ = u.SaveToDB()
+}
+
+func (u *User) GetSpaceRoom() id.RoomID {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.SpaceRoomID
+}
+
+func (u *User) SetSpaceRoom(rID id.RoomID) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.SpaceRoomID = rID
+	u.mu.Unlock()
+	_ = u.SaveToDB()
+}
+
+func (u *User) SetChatListIndex(indices []int64) {
+	if u == nil {
+		return
+	}
+	u.ChatListIndexMu.Lock()
+	defer u.ChatListIndexMu.Unlock()
+	u.ChatListIndex = indices
+}
+
+func (u *User) GetChatByListIndex(idx int) int64 {
+	if u == nil {
+		return 0
+	}
+	u.ChatListIndexMu.RLock()
+	if idx > 0 && idx <= len(u.ChatListIndex) {
+		res := u.ChatListIndex[idx-1]
+		u.ChatListIndexMu.RUnlock()
+		return res
+	}
+	u.ChatListIndexMu.RUnlock()
+
+	u.RebuildChatListIndex()
+
+	u.ChatListIndexMu.RLock()
+	defer u.ChatListIndexMu.RUnlock()
+	if idx > 0 && idx <= len(u.ChatListIndex) {
+		return u.ChatListIndex[idx-1]
+	}
+	return 0
+}
+
+func (u *User) RebuildChatListIndex() {
+	if u == nil {
+		return
+	}
+	groups, direct, bots := getSortedChatEntries(u)
+	newIndex := make([]int64, 0, len(groups)+len(direct)+len(bots))
+	for _, item := range groups {
+		newIndex = append(newIndex, item.id)
+	}
+	for _, item := range bots {
+		newIndex = append(newIndex, item.id)
+	}
+	u.SetChatListIndex(newIndex)
+}
+
+func (u *User) Localpart() string {
+	if u == nil || u.MXID == "" {
+		return ""
+	}
+	lp, _, err := u.MXID.Parse()
+	if err != nil {
+		raw := string(u.MXID)
+		raw = strings.TrimPrefix(raw, "@")
+		parts := strings.SplitN(raw, ":", 2)
+		return parts[0]
+	}
+	return lp
+}
+
+// RunPostAuthSync сериализованно и без искусственных задержек выполняет пост-авторизационную инициализацию пользователя.
+func (u *User) RunPostAuthSync(ctx context.Context, pendingContactUIDs []int64) {
+	if u == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	u.postAuthMu.Lock()
+	defer u.postAuthMu.Unlock()
+
+	if len(pendingContactUIDs) > 0 {
+		resolveContactsBatchForUser(ctx, u, pendingContactUIDs)
+	}
+	ensureSpaceAndPortalsForUser(ctx, u, false)
+	cleanupSelfGhostsForUser(ctx, u)
+	resolveUnresolvedGhosts(ctx)
+
+	u.mu.RLock()
+	client := u.MaxClient
+	portalCIDs := make([]int64, 0, len(u.PortalRooms))
+	for cid := range u.PortalRooms {
+		if cid != 0 {
+			portalCIDs = append(portalCIDs, cid)
+		}
+	}
+	u.mu.RUnlock()
+
+	if client != nil && client.IsConnected() {
+		for _, cid := range portalCIDs {
+			_ = client.FocusChat(cid)
+		}
+	}
+
+	SyncUserPortalsBadgedAvatars(ctx, u)
+}
+
+func (u *User) RequestChatHistory(ctx context.Context, chatID int64, fromMsgID int64, forward, backward int, replyRoom id.RoomID) error {
+	if u == nil {
+		return fmt.Errorf("user is nil")
+	}
+	u.mu.RLock()
+	client := u.MaxClient
+	u.mu.RUnlock()
+	if client == nil {
+		return fmt.Errorf("client not available")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		fetchCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	pkt, err := client.GetMessagesSync(fetchCtx, chatID, fromMsgID, forward, backward)
+	if err != nil {
+		return err
+	}
+	processHistoryResponse(ctx, u, chatID, replyRoom, pkt)
+	return nil
+}
+
+

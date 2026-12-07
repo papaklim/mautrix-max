@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in mautrix-max
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure you have checked the Troubleshooting section in the README and removed any tokens, phone numbers, or private IDs from logs before submitting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start mautrix-max with ...
+        2. Send command / message ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Bridge Version / Commit
+      placeholder: "e.g. v0.1.0 or git commit SHA"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Homeserver (Synapse version), Matrix client (Element X / Desktop / Web), DB (PostgreSQL / SQLite), OS / Arch.
+      placeholder: "Synapse 1.120, Element X Android, PostgreSQL 15, Docker linux/amd64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (redacted)
+      description: Logs with LOG_LEVEL=debug if available. Make sure tokens and phone numbers are removed.
+      render: text

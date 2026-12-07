@@ -1,0 +1,57 @@
+homeserver:
+  address: "http://matrix-synapse:8008"
+  domain: "example.com"
+  # Optional Synapse admin token (used for optional room/media cleanup commands)
+  admin_token: ""
+
+appservice:
+  address: "http://mautrix-max:29318"
+  id: "max"
+  bot_local: "maxbot"
+  bot_device_id: "MAX_BRIDGE_BOT"
+  bot_avatar: ""
+  # Generated automatically when running with -g / --generate-registration
+  as_token: "your_as_token_here"
+  hs_token: "your_hs_token_here"
+
+bridge:
+  # PostgreSQL (recommended) or SQLite ("sqlite:/data/mautrix-max.db")
+  database: "postgres://mautrix_max:change_me@postgres:5432/mautrix_max?sslmode=disable"
+  permissions:
+    "@admin:example.com": "admin"
+    "example.com": "user"
+    "*": "deny"
+  encryption:
+    allow: true
+    default: false
+    # Required when encryption.allow is true (can also be provided via CRYPTO_PASSPHRASE env var)
+    passphrase: ""
+    # Minimum device trust level: unverified, cross-signed-untrusted, cross-signed-tofu, cross-signed-verified, verified
+    min_trust_level: "unverified"
+    # Allow responding to room key share requests from other devices (default: false)
+    allow_key_sharing: false
+  avatar_badge: true
+  displayname_suffix: ""
+  disconnect_notice_delay: 30s
+  max_video_size_mb: 50
+  max_video_duration: 10m
+  preserve_deleted_messages: true
+
+logging:
+  # Supported levels: debug, info, warn, error
+  level: "info"
+  # Supported formats: console, json
+  format: "console"
+
+max:
+  ws_url: "wss://api.oneme.ru/websocket"
+  app_key: ""
+  # Optional client version override (defaults to pkg/maxgo.DefaultAppVersion)
+  app_version: ""
+
+sync:
+  create_dms: false
+  create_groups: false
+  create_channels: false
+  limit: 50
+  initial_history_count: 10

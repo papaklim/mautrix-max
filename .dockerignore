@@ -1,0 +1,15 @@
+.git
+.agents
+docs
+*.md
+*.db
+*.sqlite*
+crypto.db
+session.json
+portals.json
+*.log
+data/
+config.yaml
+mautrix-max/config.yaml
+node_modules
+.DS_Store

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Troubleshooting
+    url: https://github.com/papaklim/mautrix-max#troubleshooting--faq
+    about: Check setup instructions, E2EE troubleshooting, and configuration reference first.
