@@ -56,7 +56,7 @@ func DeleteRoomChatIDMapping(roomID id.RoomID) {
 
 
 func ensureControlAlias(ctx context.Context, aliasMXID id.RoomAlias, targetRoomID id.RoomID) {
-	// Пропуск: алиасы опциональны и не форсируются для предотвращения ошибок M_EXCLUSIVE
+	// No-op: aliases are optional and not forced to avoid M_EXCLUSIVE conflicts.
 }
 
 func resolveOrCreateSpaceForUser(ctx context.Context, as *appservice.AppService, u *User, forceInvite bool) id.RoomID {
@@ -134,7 +134,7 @@ func ensureSpaceRoomForUser(ctx context.Context, as *appservice.AppService, u *U
 	}
 
 	spaceName := fmt.Sprintf(DefaultSpaceName, userName)
-	log.Printf(" [Space Creating] Creating MAX Space '%s' for %s...", spaceName, userMXID)
+	log.Printf("[Space Creating] Creating MAX Space '%s' for %s...", spaceName, userMXID)
 
 	initialState := []*event.Event{
 		{
@@ -197,7 +197,7 @@ func ensureSpaceRoomForUser(ctx context.Context, as *appservice.AppService, u *U
 		sendEncryptedNotice(ctx, ctrlRoom, fmt.Sprintf("<b>Создано Пространство MAX!</b><br/>Если оно не отобразилось автоматически в списке комнат, нажмите для входа: <a href=\"https://matrix.to/#/%s\">#%s</a>", targetLink, spaceAlias))
 	}
 
-	log.Printf(" [Space Created] MAX Space room ID: %s for user %s", createResp.RoomID, userMXID)
+	log.Printf("[Space Created] MAX Space room ID: %s for user %s", createResp.RoomID, userMXID)
 	return createResp.RoomID
 }
 
@@ -397,7 +397,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 	}
 
 	if exists && existingRoomID != "" {
-		// Синхронно проверяем доступность комнаты
+		// Verify room accessibility synchronously.
 		errJoin := as.BotIntent().EnsureJoined(ctx, existingRoomID)
 		if errJoin != nil {
 			log.Printf("[Portal Stale Purge] Bot cannot access cached room %s for ChatID=%d (%v). Purging from cache...", existingRoomID, chatID, errJoin)
@@ -406,7 +406,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 			}
 			DeleteRoomChatIDMapping(existingRoomID)
 		} else {
-			// Проверяем и обновляем канонический алиас комнаты
+			// Verify and refresh the canonical room alias.
 			go func(rID id.RoomID, targetAlias id.RoomAlias) {
 				var curCanonical event.CanonicalAliasEventContent
 				if errCan := as.BotIntent().StateEvent(ctx, rID, event.StateCanonicalAlias, "", &curCanonical); errCan != nil || curCanonical.Alias != targetAlias {
@@ -425,7 +425,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 					_, err := as.BotIntent().SendStateEvent(ctx, rID, event.StateEncryption, "",
 						&event.EncryptionEventContent{Algorithm: id.AlgorithmMegolmV1})
 					if err == nil {
-						log.Printf(" [Portal Encrypt] E2EE verified on cached room %s (chatID=%d)", rID, cID)
+						log.Printf("[Portal Encrypt] E2EE verified on cached room %s (chatID=%d)", rID, cID)
 					}
 				}(existingRoomID, chatID)
 			}
@@ -439,7 +439,6 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		if errJoin != nil {
 			log.Printf("[Portal Repair] Bot cannot access room %s (%v), unlinking alias %s to recreate portal...", respAlias.RoomID, errJoin, aliasMXID)
 			_, _ = as.BotIntent().Client.DeleteAlias(ctx, aliasMXID)
-			// Переходим к созданию новой комнаты дальше по коду
 		} else {
 			SetRoomChatIDMapping(respAlias.RoomID, chatID)
 			if user != nil {
@@ -495,7 +494,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 				if errEnc != nil {
 					log.Printf("[Portal Encrypt] Enable E2EE on room %s: %v", respAlias.RoomID, errEnc)
 				} else {
-					log.Printf(" [Portal Encrypt] E2EE enabled on existing room %s (chatID=%d)", respAlias.RoomID, chatID)
+					log.Printf("[Portal Encrypt] E2EE enabled on existing room %s (chatID=%d)", respAlias.RoomID, chatID)
 				}
 			}
 
@@ -710,7 +709,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		as.BotMXID(): 100,
 		userMXID:     userPL,
 	}
-	// Запрещаем вызовы (WebRTC/MatrixRTC) во всех комнатах моста (PL 100 скрывает кнопки звонка для модераторов и участников)
+	// Restrict WebRTC/MatrixRTC call events to PL 100 so clients hide call buttons in bridged rooms.
 	eventsMap["m.call.invite"] = 100
 	eventsMap["m.call.candidates"] = 100
 	eventsMap["m.call.answer"] = 100
@@ -752,18 +751,18 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		return ""
 	}
 
-	// 1. Привязываем комнату к пространству (Space)
+	// Link the room to the user's Space.
 	if spaceID != "" {
 		_, errSpace := as.BotIntent().SendStateEvent(ctx, spaceID, event.StateSpaceChild, string(createResp.RoomID), map[string]interface{}{
 			"via":       []string{as.HomeserverDomain},
 			"suggested": true,
 		})
 		if errSpace == nil {
-			log.Printf(" [Space Child Linked] Linked room %s to Space %s", createResp.RoomID, spaceID)
+			log.Printf("[Space Child Linked] Linked room %s to Space %s", createResp.RoomID, spaceID)
 		}
 	}
 
-	// 2. Сохраняем связки портала в профиль пользователя и маппинг roomToChatID
+	// Persist portal links on the user profile and roomToChatID map.
 	SetRoomChatIDMapping(createResp.RoomID, chatID)
 	if title != "" && title != fmt.Sprintf("MAX Chat %d", chatID) {
 		contactNames.Store(chatID, title)
@@ -793,7 +792,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		}
 	}
 
-	// 3. Ghost канала или собеседника уже приглашен в ReqCreateRoom, теперь он завершает вступление (join)
+	// Complete ghost join (already invited via ReqCreateRoom).
 	if chanGhost != nil {
 		if err := chanGhost.EnsureJoined(ctx, createResp.RoomID); err != nil {
 			log.Printf("[Ghost] EnsureJoined %s in %s: %v", chanGhost.UserID, createResp.RoomID, err)
@@ -811,7 +810,7 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		}
 	}
 
-	// 4. Отправляем приглашение пользователю в последнюю очередь (когда комната, имя, аватар, топик, ghost-пользователь и Space уже полностью настроены)
+	// Invite the user last, once room metadata, avatar, ghost, and Space link are all in place.
 	_, err = as.BotIntent().InviteUser(ctx, createResp.RoomID, &mautrix.ReqInviteUser{UserID: userMXID})
 	if err != nil {
 		log.Printf("[Portal Error] Failed to invite user %s to room %s: %v", userMXID, createResp.RoomID, err)
@@ -913,11 +912,8 @@ func setRoomTitleAvatarAndTopic(ctx context.Context, roomID id.RoomID, title str
 	}
 }
 
-// ensureChannelPowerLevels гарантирует, что в комнате канала:
-// 1. Виртуальный пользователь канала (@max_chan_<absChatID>) имеет уровень прав 100 (Admin), чтобы публиковать посты и реакции.
-// 2. Бот моста (@maxbot) имеет уровень прав 100.
-// 3. Реакции (m.reaction) имеют требуемый уровень прав 0, чтобы любой подписчик мог ставить реакции.
-// 4. Обычные сообщения (events_default) требуют уровень прав 50 (канал только для чтения для подписчиков).
+// ensureChannelPowerLevels configures read-only channel power levels:
+// channel ghost and bridge bot have PL 100, m.reaction requires PL 0, and regular messages require PL 50.
 func ensureChannelPowerLevels(ctx context.Context, as *appservice.AppService, roomID id.RoomID, chatID int64) {
 	if roomID == "" || chatID >= 0 || as == nil {
 		return
@@ -962,7 +958,7 @@ func ensureChannelPowerLevels(ctx context.Context, as *appservice.AppService, ro
 	}
 }
 
-// disableCallsInRoom ограничивает права на звонки в комнате, чтобы скрыть кнопки трубки и камеры в Element.
+// disableCallsInRoom restricts call event power levels so Matrix clients hide call buttons.
 func disableCallsInRoom(ctx context.Context, roomID id.RoomID, userMXID id.UserID) {
 	if roomID == "" || as == nil {
 		return
@@ -990,10 +986,8 @@ func disableCallsInRoom(ctx context.Context, roomID id.RoomID, userMXID id.UserI
 			modified = true
 		}
 	}
-	// Ограничиваем уровень прав всех участников максимум до 50 (модератор).
-	// Это оставляет пользователю право закреплять сообщения, менять имя и тему комнаты,
-	// но запрещает запуск вызовов m.call.invite / m.call.member (PL 100), благодаря чему
-	// Element и Element X полностью скрывают кнопки аудио/видеовызова в шапке чата.
+	// Cap human members at PL 50 (moderator) so they can pin messages and edit room metadata,
+	// while call events stay restricted to PL 100 (hiding audio/video call buttons in Element/Element X).
 	for uID, level := range pl.Users {
 		if uID != botMXID && level > 50 {
 			pl.Users[uID] = 50
@@ -1030,8 +1024,7 @@ func disableCallsInRoom(ctx context.Context, roomID id.RoomID, userMXID id.UserI
 			_, errSend = as.BotIntent().SendStateEvent(ctx, roomID, event.StatePowerLevels, "", &pl)
 		}
 		if errSend != nil && strings.Contains(errSend.Error(), "permission to remove ops level equal to your own") {
-			// В Matrix пользователь с PL 100 не может понизить другого пользователя с PL 100.
-			// Но сам пользователь может понизить себя сам (self-demotion через AppService Intent).
+			// Matrix forbids a PL 100 user from demoting another PL 100 user; self-demote via AppService intent.
 			for uID, level := range pl.Users {
 				if uID != botMXID && level <= 50 {
 					userIntent := as.Intent(uID)
@@ -1276,8 +1269,7 @@ func syncAllDirectPortals(u *User, portalMap map[int64]id.RoomID) {
 	}()
 }
 
-// checkAndUpdatePortalAvatar проверяет, не появилась ли у контакта реальная аватарка,
-// и при необходимости обновляет аватарку комнаты (если ранее была дефолтная буква или аватар изменился).
+// checkAndUpdatePortalAvatar updates a portal room's badged avatar if the contact's avatar changed or became available.
 func checkAndUpdatePortalAvatar(ctx context.Context, as *appservice.AppService, u *User, chatID, partnerID int64, title string, roomID id.RoomID) {
 	if roomID == "" || chatID <= 0 {
 		return
@@ -1292,7 +1284,6 @@ func checkAndUpdatePortalAvatar(ctx context.Context, as *appservice.AppService, 
 		return
 	}
 
-	// 1. Ищем актуальный raw avatar URL
 	var realAvatar string
 	if av, ok := ghostAvatars.Load(partnerID); ok && av != nil {
 		if avStr, okStr := av.(string); okStr && avStr != "" {
@@ -1320,7 +1311,6 @@ func checkAndUpdatePortalAvatar(ctx context.Context, as *appservice.AppService, 
 		return
 	}
 
-	// 2. Проверяем, какой аватар сейчас сохранен у комнаты
 	var curRawAvatar, curBadgedAvatar string
 	if u != nil {
 		curRawAvatar = u.GetPortalAvatar(chatID)
@@ -1344,7 +1334,6 @@ func checkAndUpdatePortalAvatar(ctx context.Context, as *appservice.AppService, 
 	cleanReal := normalizeAvatarURL(realAvatar)
 	cleanCur := normalizeAvatarURL(curRawAvatar)
 
-	// Обновляем аватарку только если исходный URL изменился/отсутствовал или у комнаты нет брендированной аватарки
 	needUpdate := cleanCur == "" || cleanReal != cleanCur || curBadgedAvatar == ""
 
 	if needUpdate {
@@ -1375,8 +1364,7 @@ func checkAndUpdatePortalAvatar(ctx context.Context, as *appservice.AppService, 
 	}
 }
 
-// SyncUserPortalsBadgedAvatars проверяет порталы конкретного пользователя и обновляет аватарки комнат,
-// если для них доступна новая реальная аватарка контакта из БД или кэша.
+// SyncUserPortalsBadgedAvatars refreshes badged room avatars for all portals belonging to u.
 func SyncUserPortalsBadgedAvatars(ctx context.Context, u *User) {
 	if u == nil || as == nil {
 		return
@@ -1404,8 +1392,7 @@ func SyncUserPortalsBadgedAvatars(ctx context.Context, u *User) {
 	}
 }
 
-// SyncAllPortalsBadgedAvatars проверяет все порталы и обновляет аватарки комнат,
-// если для них доступна реальная аватарка контакта из БД или кэша.
+// SyncAllPortalsBadgedAvatars refreshes badged room avatars across all registered users.
 func SyncAllPortalsBadgedAvatars(ctx context.Context) {
 	if globalDB == nil || as == nil {
 		return

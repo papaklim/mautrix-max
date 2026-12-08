@@ -18,21 +18,22 @@ import (
 
 
 
+// SendPhotoMessage sends a photo attachment with an optional text caption.
 func (c *Client) SendPhotoMessage(chatID int64, photoToken string, text string) (int64, error) {
 	return c.SendPhotoMessageFull(chatID, photoToken, text, nil, 0, 0)
 }
 
-// SendPhotoMessageFull отправляет фото с photoToken, previewData ([]byte или string) и размерами.
+// SendPhotoMessageFull sends a photo attachment with optional preview thumbnail data and dimensions.
 func (c *Client) SendPhotoMessageFull(chatID int64, photoToken string, text string, previewData interface{}, width, height int) (int64, error) {
 	return c.SendPhotoMessageFullWithReply(chatID, photoToken, text, previewData, width, height, 0)
 }
 
-// SendPhotoMessageFullWithReply отправляет фото с возможностью цитирования существующего сообщения (REPLY).
+// SendPhotoMessageFullWithReply sends a photo attachment optionally replying to replyToMaxMsgID.
 func (c *Client) SendPhotoMessageFullWithReply(chatID int64, photoToken string, text string, previewData interface{}, width, height int, replyToMaxMsgID int64) (int64, error) {
 	return c.SendPhotoMessageFullWithReplyCID(chatID, 0, photoToken, text, previewData, width, height, replyToMaxMsgID)
 }
 
-// SendPhotoMessageFullWithReplyCID отправляет фото с заранее выделенным CID и возможностью ответа.
+// SendPhotoMessageFullWithReplyCID sends a photo attachment using a preallocated client message ID and optional reply target.
 func (c *Client) SendPhotoMessageFullWithReplyCID(chatID int64, cid int64, photoToken string, text string, previewData interface{}, width, height int, replyToMaxMsgID int64) (int64, error) {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -100,6 +101,7 @@ func (c *Client) removeReadyWaiter(fileID int64, target chan struct{}) {
 	}
 }
 
+// WaitForFileReady blocks until the server signals that fileID is ready (Opcode 136), timeout expires, or ctx is cancelled.
 func (c *Client) WaitForFileReady(ctx context.Context, fileID int64, timeout time.Duration) {
 	if fileID == 0 {
 		return
@@ -109,7 +111,7 @@ func (c *Client) WaitForFileReady(ctx context.Context, fileID int64, timeout tim
 	c.pruneReadyFilesLocked(now)
 	if ts, ok := c.readyFiles[fileID]; ok && now.Sub(ts) <= 5*time.Minute {
 		c.readyFilesMu.Unlock()
-		log.Printf(" [MAX Event-Driven File Ready] Buffered Opcode 136 hit for fileID=%d", fileID)
+		log.Printf("[MAX Event-Driven File Ready] Buffered Opcode 136 hit for fileID=%d", fileID)
 		return
 	}
 	waitCh := make(chan struct{}, 1)
@@ -121,25 +123,26 @@ func (c *Client) WaitForFileReady(ctx context.Context, fileID int64, timeout tim
 
 	select {
 	case <-waitCh:
-		log.Printf(" [MAX Event-Driven File Ready] Received Opcode 136 for fileID=%d", fileID)
+		log.Printf("[MAX Event-Driven File Ready] Received Opcode 136 for fileID=%d", fileID)
 	case <-timer.C:
 		c.removeReadyWaiter(fileID, waitCh)
-		log.Printf(" [MAX File Ready Fallback] Timeout after %v for fileID=%d", timeout, fileID)
+		log.Printf("[MAX File Ready Fallback] Timeout after %v for fileID=%d", timeout, fileID)
 	case <-ctx.Done():
 		c.removeReadyWaiter(fileID, waitCh)
 	}
 }
 
+// SendFileMessage sends a file, audio, or video attachment.
 func (c *Client) SendFileMessage(chatID int64, fileID int64, fileToken string, fileName string) (int64, error) {
 	return c.SendFileMessageWithReply(chatID, fileID, fileToken, fileName, 0)
 }
 
-// SendFileMessageWithReply отправляет файл (документ, аудио, видео) с возможностью ответа на сообщение (REPLY).
+// SendFileMessageWithReply sends a file, audio, or video attachment optionally replying to replyToMaxMsgID.
 func (c *Client) SendFileMessageWithReply(chatID int64, fileID int64, fileToken string, fileName string, replyToMaxMsgID int64) (int64, error) {
 	return c.SendFileMessageWithReplyCID(chatID, 0, fileID, fileToken, fileName, replyToMaxMsgID)
 }
 
-// SendFileMessageWithReplyCID отправляет файл с заранее выделенным CID.
+// SendFileMessageWithReplyCID sends a file attachment using a preallocated client message ID and optional reply target.
 func (c *Client) SendFileMessageWithReplyCID(chatID int64, cid int64, fileID int64, fileToken string, fileName string, replyToMaxMsgID int64) (int64, error) {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -156,7 +159,7 @@ func (c *Client) SendFileMessageWithReplyCID(chatID int64, cid int64, fileID int
 		chatID = 0
 	}
 
-	// Ждем событийный пакет Opcode 136 от сервера MAX (с учетом уже полученных ранних уведомлений)
+	// Wait for the server's Opcode 136 readiness push (or an already-buffered hit).
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	c.WaitForFileReady(waitCtx, fileID, 2*time.Second)
 	waitCancel()
@@ -231,6 +234,7 @@ func ensureTimeoutCtx(ctx context.Context, fallback time.Duration) (context.Cont
 	return context.WithTimeout(ctx, fallback)
 }
 
+// RequestUploadURL requests an HTTP upload URL for photos (Opcode 80).
 func (c *Client) RequestUploadURL(ctx context.Context, chatID int64, mediaType int) (string, error) {
 	if mediaType <= 0 {
 		mediaType = 3
@@ -258,9 +262,9 @@ func (c *Client) RequestUploadURL(ctx context.Context, chatID int64, mediaType i
 	return "", fmt.Errorf("upload URL missing in Opcode 80 response")
 }
 
-
+// UploadPhoto uploads image bytes to MAX and returns the resulting photo token.
 func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte, fileName string) (string, error) {
-	uploadURL, err := c.RequestUploadURL(ctx, chatID, 1) // 1 = PHOTO (тип медиа — фото)
+	uploadURL, err := c.RequestUploadURL(ctx, chatID, 1)
 	if err != nil {
 		return "", fmt.Errorf("failed to get upload URL: %w", err)
 	}
@@ -272,9 +276,8 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 	if fileName == "" {
 		fileName = "image.jpg"
 	}
-	// Определяем MIME-тип по расширению — MAX сервер использует Content-Type
-	// для распознавания формата и генерации previewData thumbnail.
-	// CreateFormFile ставит application/octet-stream, что приводит к previewData: null.
+	// MAX relies on an explicit image Content-Type to generate previewData thumbnails;
+	// multipart.CreateFormFile defaults to application/octet-stream.
 	mimeType := "image/jpeg"
 	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".png":
@@ -286,19 +289,18 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 	case ".jpg", ".jpeg":
 		mimeType = "image/jpeg"
 	}
-	// Используем magic bytes для более надёжного определения формата
 	if len(imgBytes) >= 4 {
 		switch {
-		case imgBytes[0] == 0x89 && imgBytes[1] == 0x50: // PNG
+		case imgBytes[0] == 0x89 && imgBytes[1] == 0x50:
 			mimeType = "image/png"
 			if filepath.Ext(fileName) == "" {
 				fileName += ".png"
 			}
-		case imgBytes[0] == 0xFF && imgBytes[1] == 0xD8: // JPEG
+		case imgBytes[0] == 0xFF && imgBytes[1] == 0xD8:
 			mimeType = "image/jpeg"
-		case string(imgBytes[0:4]) == "RIFF" && len(imgBytes) >= 12 && string(imgBytes[8:12]) == "WEBP": // WebP
+		case string(imgBytes[0:4]) == "RIFF" && len(imgBytes) >= 12 && string(imgBytes[8:12]) == "WEBP":
 			mimeType = "image/webp"
-		case imgBytes[0] == 'G' && imgBytes[1] == 'I' && imgBytes[2] == 'F': // GIF
+		case imgBytes[0] == 'G' && imgBytes[1] == 'I' && imgBytes[2] == 'F':
 			mimeType = "image/gif"
 		}
 	}
@@ -313,7 +315,6 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 		return "", fmt.Errorf("failed to write image bytes: %w", err)
 	}
 	_ = writer.Close()
-
 
 	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
 	if err != nil {
@@ -354,17 +355,17 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 	if len(res.Photos) > 0 {
 		if targetPhotoID != "" {
 			if p, ok := res.Photos[targetPhotoID]; ok && p.Token != "" {
-				log.Printf(" [UploadPhoto MATCH] Matched target photoID '%s' -> Token: %s", targetPhotoID, p.Token)
+				log.Printf("[UploadPhoto MATCH] Matched target photoID '%s' -> Token: %s", targetPhotoID, p.Token)
 				return p.Token, nil
 			}
 		}
 		if p, ok := res.Photos["0"]; ok && p.Token != "" {
-			log.Printf(" [UploadPhoto MATCH] Matched index '0' -> Token: %s", p.Token)
+			log.Printf("[UploadPhoto MATCH] Matched index '0' -> Token: %s", p.Token)
 			return p.Token, nil
 		}
 		for k, p := range res.Photos {
 			if p.Token != "" {
-				log.Printf(" [UploadPhoto MATCH] Fallback to key '%s' -> Token: %s", k, p.Token)
+				log.Printf("[UploadPhoto MATCH] Fallback to key '%s' -> Token: %s", k, p.Token)
 				return p.Token, nil
 			}
 		}
@@ -377,6 +378,7 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 	return "", fmt.Errorf("no photo token returned in upload response: %s", string(respBytes))
 }
 
+// RequestFileDownloadURL requests a direct HTTP download URL for a file attachment (Opcode 88).
 func (c *Client) RequestFileDownloadURL(ctx context.Context, fileID int64, chatID int64, messageID int64, itemType string, token string) (string, error) {
 	reqCtx, cancel := ensureTimeoutCtx(ctx, 10*time.Second)
 	defer cancel()
@@ -419,6 +421,7 @@ func (c *Client) RequestFileDownloadURL(ctx context.Context, fileID int64, chatI
 	return "", fmt.Errorf("file download URL missing in Opcode 88 response")
 }
 
+// RequestVideoDownloadURL requests a direct HTTP download URL for a video attachment (Opcode 83).
 func (c *Client) RequestVideoDownloadURL(ctx context.Context, videoID int64, chatID int64, messageID int64, token string) (string, error) {
 	reqCtx, cancel := ensureTimeoutCtx(ctx, 10*time.Second)
 	defer cancel()
@@ -483,18 +486,17 @@ func (c *Client) requestUploadItem(ctx context.Context, opcode int16, idField st
 	return 0, "", "", fmt.Errorf("missing upload info in Opcode %d response", opcode)
 }
 
+// RequestVideoUploadURL requests upload credentials for a video file (Opcode 82).
 func (c *Client) RequestVideoUploadURL(ctx context.Context) (int64, string, string, error) {
 	return c.requestUploadItem(ctx, OpcodeGetVideoUploadURL, "videoId", "video")
 }
 
+// RequestFileUploadURL requests upload credentials for a regular file or audio attachment (Opcode 87).
 func (c *Client) RequestFileUploadURL(ctx context.Context) (int64, string, string, error) {
 	return c.requestUploadItem(ctx, OpcodeGetFileUploadURL, "fileId", "file")
 }
 
-
-
-
-
+// UploadFile uploads a video, audio, or document file and returns its file ID and token.
 func (c *Client) UploadFile(ctx context.Context, fileBytes []byte, fileName string) (int64, string, error) {
 	ext := strings.ToLower(filepath.Ext(fileName))
 	var resFileID int64
@@ -504,9 +506,9 @@ func (c *Client) UploadFile(ctx context.Context, fileBytes []byte, fileName stri
 
 	switch ext {
 	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp":
-		resFileID, resToken, uploadURL, err = c.RequestVideoUploadURL(ctx) // Opcode 82
+		resFileID, resToken, uploadURL, err = c.RequestVideoUploadURL(ctx)
 	default:
-		resFileID, resToken, uploadURL, err = c.RequestFileUploadURL(ctx) // Opcode 87
+		resFileID, resToken, uploadURL, err = c.RequestFileUploadURL(ctx)
 	}
 	if err != nil {
 		return 0, "", fmt.Errorf("failed to get upload URL for %s: %w", fileName, err)
@@ -547,6 +549,7 @@ func (c *Client) UploadFile(ctx context.Context, fileBytes []byte, fileName stri
 	return resFileID, resToken, nil
 }
 
+// SendReaction sets an emoji reaction (Opcode 178) or removes the user's reaction when emoji is empty (Opcode 179).
 func (c *Client) SendReaction(chatID int64, messageID int64, emoji string) error {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -574,7 +577,7 @@ func (c *Client) SendReaction(chatID int64, messageID int64, emoji string) error
 				"id":           emoji,
 			},
 		}
-		log.Printf(" [MAX SendReaction] ChatID=%d MsgID=%d Emoji=%s", chatID, messageID, emoji)
+		log.Printf("[MAX SendReaction] ChatID=%d MsgID=%d Emoji=%s", chatID, messageID, emoji)
 		return c.SendPacket(0, 178, payload)
 	} else {
 		payload := map[string]interface{}{
@@ -586,10 +589,8 @@ func (c *Client) SendReaction(chatID int64, messageID int64, emoji string) error
 	}
 }
 
-// normalizeMaxReactionEmoji приводит Unicode-символы реакций к стандарту сервера MAX:
-// - Для U+2764 гарантирует наличие селектора \ufe0f.
-// - Для SMP-символов (U+1F000+, таких как U+1F44D, U+1F44E, U+1F44C, U+1F525, U+1F602) убирает суффикс \ufe0f,
-//   который добавляет Element, но который не распознается бэкендом MAX.
+// normalizeMaxReactionEmoji normalizes Unicode variation selectors to match MAX backend expectations:
+// ensures \ufe0f on U+2764 and strips trailing \ufe0f from supplementary-plane emoji (U+10000+).
 func normalizeMaxReactionEmoji(emoji string) string {
 	emoji = strings.TrimSpace(emoji)
 	if emoji == "" {

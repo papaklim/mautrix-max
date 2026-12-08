@@ -130,9 +130,7 @@ func handleOutgoingMatrixMessage(ctx context.Context, user *User, evt *event.Eve
 		return
 	}
 
-	// Обработка сервисных команд моста внутри портала:
-	// Сервисные команды в порталах строго требуют префикса '!' (например !история 50, !статус, !помощь),
-	// чтобы обычные текстовые сообщения со словом "история" не перехватывались ботом.
+	// In-portal service commands require a leading '!' prefix so regular messages are never intercepted.
 	if strings.HasPrefix(cleanBody, "!") {
 		cmdToken := strings.TrimSpace(strings.TrimPrefix(cleanBody, "!"))
 		parts := strings.Fields(cmdToken)

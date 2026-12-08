@@ -20,7 +20,7 @@ import (
 
 var globalBridge *Bridge
 
-// Bridge инкапсулирует все компоненты и сервисы моста
+// Bridge encapsulates all bridge components and services.
 type Bridge struct {
 	Config       *Config
 	Logger       zerolog.Logger
@@ -34,12 +34,12 @@ type Bridge struct {
 	Cancel context.CancelFunc
 }
 
-// GetBridge возвращает глобальный экземпляр моста
+// GetBridge returns the global Bridge instance.
 func GetBridge() *Bridge {
 	return globalBridge
 }
 
-// NewBridge создает новый экземпляр Bridge
+// NewBridge creates a new Bridge instance.
 func NewBridge(cfg *Config) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
@@ -51,7 +51,7 @@ func NewBridge(cfg *Config) *Bridge {
 	return b
 }
 
-// Init инициализирует все подсистемы моста
+// Init initializes all bridge subsystems.
 func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE bool) error {
 	if b.Config == nil {
 		return fmt.Errorf("bridge config is nil")
@@ -134,7 +134,6 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 	b.AS.Registration.MSC3202 = true
 	_ = b.AS.SetHomeserverURL(hsURL)
 
-	// Экспортируем as в глобальную переменную для обратной совместимости других модулей
 	as = b.AS
 
 	err = b.AS.BotIntent().EnsureRegistered(b.Ctx)
@@ -142,7 +141,7 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 		log.Printf("[Appservice Warning] EnsureRegistered: %v", err)
 	}
 
-	// 1. Инициализация базы данных (PostgreSQL / SQLite)
+	// Initialize database (PostgreSQL or SQLite).
 	dbURI := os.Getenv("DATABASE_URL")
 	if dbURI == "" {
 		dbURI = b.Config.Bridge.Database
@@ -157,16 +156,13 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 	adminMXID := GetAdminMXID()
 	b.DB.AutoMigrateFromJSON(adminMXID)
 
-	// 2. Инициализация UserManager
 	b.UserManager = NewUserManager(b.DB)
 	globalUserManager = b.UserManager
 
-	// 3. Загрузка кэшей
 	loadGhostAvatars()
 	loadContactsFromDB()
 	loadMsgMappings()
 
-	// 4. BotClient и E2EE
 	b.BotClient = b.AS.BotClient()
 	botClient = b.BotClient
 	if b.BotClient.UserID == "" {
@@ -246,7 +242,6 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 	}
 	cryptoHelper = b.CryptoHelper
 
-	// Настройка единого логгера zerolog (используется и для mautrix internal / crypto)
 	zlog := logging.Setup(b.Config.Logging.Level, b.Config.Logging.Format)
 	b.Logger = zlog
 	isDebugMode = zlog.GetLevel() <= zerolog.DebugLevel
@@ -279,7 +274,7 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 	return nil
 }
 
-// Start запускает фоновые сервисы и HTTP-сервер Appservice
+// Start launches background workers and the AppService HTTP server.
 func (b *Bridge) Start() {
 	b.UserManager.StartAll(b.Ctx)
 
@@ -291,7 +286,7 @@ func (b *Bridge) Start() {
 	}()
 }
 
-// Stop выполняет корректное завершение работы моста
+// Stop gracefully shuts down the bridge.
 func (b *Bridge) Stop() {
 	log.Println("Stopping mautrix-max bridge...")
 	b.Cancel()

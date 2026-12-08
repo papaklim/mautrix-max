@@ -294,7 +294,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 	if u != nil {
 		mxid = u.MXID
 	}
-	// Используем context.Background(), чтобы процесс не прерывался при завершении HTTP-запроса
+	// Use context.Background so the flow outlives the incoming HTTP transaction.
 	ctxTask, cancelTask := context.WithCancel(context.Background())
 	sess := startCDPSession(mxid, cancelTask)
 	defer func() {
@@ -352,7 +352,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 	cdpCtx, cancelCDP := chromedp.NewContext(allocCtx)
 	defer cancelCDP()
 
-	// Сохраняем browserCtx внутри сессии пользователя для скриншотов
+	// Store browserCtx on the session for on-demand screenshots.
 	sess.mu.Lock()
 	sess.browserCtx = cdpCtx
 	sess.mu.Unlock()
@@ -382,7 +382,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 		}
 	})
 
-	// Шаг 1: Открытие web.max.ru с принудительной локалью ru-RU в свойствах navigator JS
+	// Open web.max.ru with forced ru-RU navigator locale.
 	log.Printf("[Go Chromedp] Navigating to https://web.max.ru...")
 	if err := chromedp.Run(ctx,
 		chromedp.ActionFunc(func(c context.Context) error {
@@ -410,12 +410,12 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 
 	firstScreenshotTaken := false
 
-	// Шаг 1 и 2: Ожидание гидратации Svelte-кнопки и клик по кнопке «Войти по номеру телефона»
+	// Wait for the phone login button to hydrate and click it.
 	log.Printf("[Go Chromedp] Waiting for phone login button to render...")
 
 	phoneBtnFound := false
 	for attempt := 0; attempt < 60; attempt++ {
-		// Если поле ввода уже отображается, повторно нажимать кнопку не требуется
+		// Skip clicking if the phone input is already visible.
 		var nodes []*cdp.Node
 		nodeCtx, cancelNode := context.WithTimeout(ctx, 2*time.Second)
 		errNode := chromedp.Run(nodeCtx, chromedp.Nodes(`input[name="login"], input[type="text"], input[type="tel"]`, &nodes, chromedp.ByQueryAll))
@@ -499,7 +499,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 		return
 	}
 
-	// Шаг 2: Ввод номера телефона и отправка формы
+	// Enter phone number and submit the form.
 	step2Notice := fmt.Sprintf("[2/4] Ввод номера телефона %s...", rawPhone)
 	step2Caption := "Скриншот [2/4]: Введен номер телефона"
 	if isRegistration {
@@ -524,10 +524,9 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 	); err == nil {
 		log.Printf("[Go Chromedp] Typed phone %s via SendKeys + Event dispatch", phone)
 
-		// Скриншот: сразу после ввода номера телефона
 		sess.takeScreenshotAndSend(ctx, ctrlRoom, "/tmp/cdp_step2_phone_form.png", step2Caption)
 
-		// Нажатие кнопки «Продолжить» / «Войти»
+		// Click Continue / Sign in.
 		var clickSubmitRes string
 		clickSubmitScript := `(function() {
 			let btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));
@@ -554,7 +553,6 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			time.Sleep(500 * time.Millisecond)
 		}
 
-		// Ожидание перехода от поля ввода телефона к капче либо к форме ввода 6-значного SMS-кода
 		log.Printf("[Go Chromedp] Waiting for transition to Captcha or OTP form...")
 		var pageTransitioned bool
 		for waitTransition := 0; waitTransition < 20; waitTransition++ {
@@ -574,7 +572,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 		log.Printf("[Go Chromedp Error] Input element not found or error typing: %v", err)
 	}
 
-	// Проверка: появилась ли форма ввода SMS сразу без вызова капчи VK
+	// Check whether the SMS OTP form appeared directly without VK captcha.
 	var directOTP bool
 	_ = chromedp.Run(ctx, chromedp.Evaluate(`(function() {
 		let text = document.body.innerText.toLowerCase();
@@ -596,7 +594,6 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			sess.takeScreenshotAndSend(ctx, ctrlRoom, "/tmp/cdp_step4_after_captcha.png", step3DirectCaption)
 		}
 	} else {
-		// Шаг 3: Прохождение капчи VK
 		step3CaptchaNotice := "[3/4] Прохождение VK Капчи..."
 		if isRegistration {
 			step3CaptchaNotice = "[3/5] Прохождение VK Капчи..."
@@ -605,13 +602,12 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			sendEncryptedNotice(ctxTask, ctrlRoom, step3CaptchaNotice)
 		}
 
-		// Изолированный кросс-доменный iframe (OOPIF): опрашиваем chromedp.Targets() до обнаружения таргета капчи VK,
-		// затем в контексте этого таргета ждем отрисовки чекбокса и выполняем клик.
+		// Cross-origin captcha iframe (OOPIF): locate the iframe in DOM or chromedp.Targets()
+		// and click its checkbox once rendered.
 		captchaClicked := false
 		var oopifErr error
 		var captchaScreenshotTaken bool
 
-		// Внешний цикл: ожидание до 45 секунд появления iframe и полной отрисовки его чекбокса
 		captchaCtx, cancelCaptcha := context.WithTimeout(ctx, 45*time.Second)
 
 	captchaOuterLoop:
@@ -623,7 +619,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			default:
 			}
 
-			// Быстрая проверка: возможно, страница уже перешла к форме ввода SMS-кода (минуя капчу)
+			// Check whether the page already moved to the SMS OTP form.
 			var otpAlreadyOnScreen bool
 			otpCheckCtx, otpCheckCancel := context.WithTimeout(captchaCtx, 1*time.Second)
 			_ = chromedp.Run(otpCheckCtx, chromedp.Evaluate(`(function() {
@@ -641,7 +637,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 				break captchaOuterLoop
 			}
 
-			// Сначала проверяем наличие iframe в DOM основного документа и отправляем аппаратный клик мышью через CDP
+			// First locate the iframe in the main DOM and dispatch a CDP mouse click.
 			var ifrBox struct {
 				Found  bool    `json:"found"`
 				X      float64 `json:"x"`
@@ -684,10 +680,10 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 				time.Sleep(1 * time.Second)
 			}
 
-			// Проверка таргетов на наличие iframe OOPIF (резервный механизм)
+			// Fallback: inspect OOPIF targets directly.
 			targets, targetsErr := chromedp.Targets(captchaCtx)
 			if targetsErr != nil {
-				log.Printf("[DEBUG] Targets error: %v", targetsErr)
+				debugLog("[Go Chromedp] Targets error: %v", targetsErr)
 				time.Sleep(1 * time.Second)
 				continue
 			}
@@ -699,7 +695,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 				if (t.Type != "iframe" && t.Type != "page") || (!strings.Contains(t.URL, "vk") && !strings.Contains(t.URL, "captcha")) {
 					continue
 				}
-				log.Printf("[DEBUG] Found captcha target: %s (%s)", t.TargetID, t.URL[:min(80, len(t.URL))])
+				debugLog("[Go Chromedp] Found captcha target: %s (%s)", t.TargetID, t.URL[:min(80, len(t.URL))])
 				foundIframe = true
 
 				if activeTargetID != string(t.TargetID) {
@@ -759,7 +755,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			}
 
 			if !foundIframe {
-				log.Printf("[DEBUG] No captcha iframe target yet, waiting...")
+				debugLog("[Go Chromedp] No captcha iframe target yet, waiting...")
 			}
 			time.Sleep(1 * time.Second)
 		}
@@ -769,7 +765,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 			log.Printf("[Go Chromedp Warning] Captcha wait loop ended: %v", oopifErr)
 		}
 
-		// Проверка появления полей ввода SMS-кода после капчи (до 15 секунд, без ложных срабатываний)
+		// Wait up to 15s for the SMS OTP inputs to appear after captcha.
 		var otpAppeared bool
 		for checkAttempt := 0; checkAttempt < 15; checkAttempt++ {
 			_ = chromedp.Run(ctx, chromedp.Evaluate(`(function() {
@@ -812,7 +808,6 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 		}
 	}
 
-	// Шаг 5: Ожидание ввода SMS-кода
 	log.Printf("[Go Chromedp] Waiting for SMS code via SetPendingSMSCode for user %s...", mxid)
 	codeEntered := false
 	var capturedToken string
@@ -867,7 +862,6 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 				}
 				codeEntered = true
 
-				// Запускаем событийный опрос состояния страницы (Explicit Wait)
 				checkScript := `(function() {
 					let direct = localStorage.getItem('__oneme_auth');
 					if (direct && direct !== 'null') {
@@ -1170,7 +1164,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 								}
 								checkStart = time.Now()
 
-								// Обновляем таймер ожидания токена после отправки имени
+								// Reset token wait timer after submitting the profile name.
 								checkStart = time.Now()
 							case "PASSWORD_SETUP_REQUIRED":
 								log.Printf("[Go Chromedp] MAX requires 2FA password to be set up on existing device")
@@ -1251,7 +1245,7 @@ func RunChromedpAuth(parentCtx context.Context, u *User, rawPhone string, isRegi
 								_ = chromedp.Run(ctx, chromedp.Evaluate(enterPwdScript, &pwdRes))
 								log.Printf("[Go Chromedp 2FA] Enter password result: %s", pwdRes)
 
-								// Ожидаем результат после ввода пароля (до 30 сек)
+								// Wait up to 30s for the password submission result.
 								pwdCheckStart := time.Now()
 								for time.Since(pwdCheckStart) < 30*time.Second {
 									select {

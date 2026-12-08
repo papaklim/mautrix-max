@@ -13,45 +13,40 @@ import (
 
 
 func init() {
-	// MAX использует Extension Type 1 для всех ID и временных меток.
-	// Данные внутри ext — это msgpack-кодированные int32/int64 значения.
+	// MAX encodes IDs and timestamps as MessagePack extension type 1 wrapping an int32/int64.
 	msgpack.RegisterExt(1, (*MaxExtValue)(nil))
 }
 
-// MaxExtValue представляет значение ext type 1 в протоколе MAX.
-// Используется для ID пользователей, чатов, сообщений и временных меток.
+// MaxExtValue represents a MAX MessagePack extension type 1 integer (IDs and timestamps).
 type MaxExtValue struct {
 	Value int64
 }
 
-// NewMaxID создаёт MaxExtValue из int64 ID.
+// NewMaxID wraps an int64 identifier or timestamp as a MaxExtValue.
 func NewMaxID(id int64) *MaxExtValue {
 	return &MaxExtValue{Value: id}
 }
 
+// MarshalMsgpack encodes Value as MessagePack int32 when it fits in 32 bits, otherwise int64.
 func (v *MaxExtValue) MarshalMsgpack() ([]byte, error) {
-	// MAX кодирует данные внутри ext как msgpack int32/int64.
-	// Если значение помещается в int32 — используем int32 (соответствует wire format).
 	if v.Value >= -2147483648 && v.Value <= 2147483647 {
 		return msgpack.Marshal(int32(v.Value))
 	}
 	return msgpack.Marshal(v.Value)
 }
 
+// UnmarshalMsgpack decodes a MessagePack-encoded or raw big-endian integer from extension bytes.
 func (v *MaxExtValue) UnmarshalMsgpack(b []byte) error {
-	// Если байты пустые
 	if len(b) == 0 {
 		v.Value = 0
 		return nil
 	}
-	// Пробуем распарсить как msgpack number
 	var raw int64
 	dec := msgpack.NewDecoder(bytes.NewReader(b))
 	if err := dec.Decode(&raw); err == nil {
 		v.Value = raw
 		return nil
 	}
-	// Fallback: простейшая интерпретация сырых бинарных байт в BigEndian
 	switch len(b) {
 	case 8:
 		v.Value = int64(binary.BigEndian.Uint64(b))
@@ -67,12 +62,13 @@ func (v *MaxExtValue) UnmarshalMsgpack(b []byte) error {
 	return nil
 }
 
+// Wire framing constants for the MAX binary protocol.
+const (
+	HeaderSize   = 10
+	ProtoVersion = 10
+)
 
-
-const HeaderSize = 10
-const ProtoVersion = 10 // 0x0A
-
-// Packet представляет собой раскодированный пакет MAX протокола.
+// Packet represents a decoded MAX binary WebSocket frame.
 type Packet struct {
 	Version uint8
 	Cmd     uint8
@@ -83,7 +79,7 @@ type Packet struct {
 	Payload interface{}
 }
 
-// EncodePacket упаковывает заголовок (10 байт) и payload (MessagePack) в единый бинарный срез.
+// EncodePacket packs a 10-byte MAX header and MessagePack payload into a binary frame.
 func EncodePacket(cmd uint8, seq int16, opcode int16, payload interface{}) ([]byte, error) {
 	var payloadBytes []byte
 	var err error
@@ -102,9 +98,9 @@ func EncodePacket(cmd uint8, seq int16, opcode int16, payload interface{}) ([]by
 	packet[1] = cmd
 	binary.BigEndian.PutUint16(packet[2:4], uint16(seq))
 	binary.BigEndian.PutUint16(packet[4:6], uint16(opcode))
-	packet[6] = 0 // Flags (без LZ4 сжатия для исходящих команд)
+	packet[6] = 0 // Outgoing frames are sent uncompressed.
 
-	// 24-bit uint (3 байта) для Payload Length
+	// 24-bit big-endian payload length.
 	packet[7] = byte((payloadLen >> 16) & 0xFF)
 	packet[8] = byte((payloadLen >> 8) & 0xFF)
 	packet[9] = byte(payloadLen & 0xFF)
@@ -116,7 +112,7 @@ func EncodePacket(cmd uint8, seq int16, opcode int16, payload interface{}) ([]by
 	return packet, nil
 }
 
-// DecodePacket распаковывает 10-байтовый заголовок и декомпрессирует LZ4/MessagePack payload.
+// DecodePacket parses a 10-byte MAX header and decodes the optional LZ4/MessagePack payload.
 func DecodePacket(data []byte) (*Packet, error) {
 	if len(data) < HeaderSize {
 		return nil, fmt.Errorf("packet too short: got %d bytes, expected at least %d", len(data), HeaderSize)
@@ -143,24 +139,11 @@ func DecodePacket(data []byte) (*Packet, error) {
 		payloadData := data[HeaderSize : HeaderSize+payloadLen]
 
 		if flags > 0 {
-			// Логируем первые байты для диагностики формата сжатия
-			prefix16 := payloadData
-			if len(prefix16) > 16 {
-				prefix16 = payloadData[:16]
-			}
-			log.Printf(" [LZ4 Input] Opcode=%d Flags=%d payloadLen=%d firstBytes=%v", pkt.Opcode, flags, payloadLen, prefix16)
-
 			decompressedSize := int(payloadLen) * max(int(flags), 4)
 			decompressed, err := DecompressLZ4(payloadData, decompressedSize)
 			if err != nil {
 				return pkt, fmt.Errorf("lz4 decompress error: %w", err)
 			}
-			// Логируем результат декомпрессии
-			out16 := decompressed
-			if len(out16) > 16 {
-				out16 = decompressed[:16]
-			}
-			log.Printf(" [LZ4 Output] decompressedLen=%d firstBytes=%v", len(decompressed), out16)
 			payloadData = decompressed
 		}
 
@@ -168,7 +151,7 @@ func DecodePacket(data []byte) (*Packet, error) {
 		dec.SetCustomStructTag("msgpack")
 		val, err := DecodeAnyMsgpack(dec)
 		if err != nil {
-			log.Printf(" [MsgPack Decode Fail] Opcode=%d Cmd=%d Flags=%d payloadLen=%d err=%v rawBytes=%v", pkt.Opcode, pkt.Cmd, flags, len(payloadData), err, payloadData)
+			log.Printf("[MsgPack Decode Fail] Opcode=%d Cmd=%d Flags=%d payloadLen=%d err=%v rawBytes=%v", pkt.Opcode, pkt.Cmd, flags, len(payloadData), err, payloadData)
 			pkt.Payload = map[string]interface{}{"raw_bytes": payloadData, "error": err.Error()}
 		} else {
 			pkt.Payload = val
@@ -178,7 +161,7 @@ func DecodePacket(data []byte) (*Packet, error) {
 	return pkt, nil
 }
 
-// DecodeAnyMsgpack гибок к любым типам ключей в словарях (включая Extension Type 1 / MaxExtValue ключи).
+// DecodeAnyMsgpack decodes arbitrary MessagePack values, normalizing map keys (including MaxExtValue) to strings.
 func DecodeAnyMsgpack(dec *msgpack.Decoder) (interface{}, error) {
 	code, err := dec.PeekCode()
 	if err != nil {
@@ -248,8 +231,8 @@ func convertKeyToString(k interface{}) string {
 }
 
 
-// NormalizeMsgpackVal рекурсивно преобразует map[interface{}]interface{} в map[string]interface{},
-// правильно приводя MaxExtValue и другие ключи к строкам.
+// NormalizeMsgpackVal recursively converts map[interface{}]interface{} values into map[string]interface{},
+// formatting MaxExtValue and integer keys as strings.
 func NormalizeMsgpackVal(val interface{}) interface{} {
 	switch v := val.(type) {
 	case map[interface{}]interface{}:

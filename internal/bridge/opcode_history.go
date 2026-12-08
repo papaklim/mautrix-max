@@ -54,8 +54,8 @@ func syncChatMapMetadata(ctx context.Context, u *User, payloadMap map[string]int
 	return targetCID, cm
 }
 
-// handleOpcodeHistory обрабатывает пассивные ответы Opcode 33/49 (например, FocusChat),
-// обновляя метаданные чата (закреп и публичную ссылку) без запуска backfill истории.
+// handleOpcodeHistory handles passive Opcode 33/49 responses (e.g. FocusChat),
+// refreshing chat metadata such as pinned messages and invite links without triggering backfill.
 func handleOpcodeHistory(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil || pkt == nil {
 		return
@@ -67,8 +67,8 @@ func handleOpcodeHistory(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	syncChatMapMetadata(ctx, u, payloadMap)
 }
 
-// processHistoryResponse синхронно обрабатывает ответ GetMessagesSync (Opcode 49),
-// предварительно пакетно разрешая профили отправителей/цитат и импортируя сообщения под локом чата.
+// processHistoryResponse synchronously imports a GetMessagesSync (Opcode 49) response,
+// batch-resolving sender/reply profiles first and replaying messages in chronological order under the chat lock.
 func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64, replyRoom id.RoomID, pkt *maxgo.Packet) {
 	if u == nil || pkt == nil {
 		log.Printf("[processHistoryResponse] Packet or user is nil, ignoring")
@@ -125,7 +125,7 @@ func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64,
 			continue
 		}
 		foundHistory = true
-		log.Printf(" [Opcode33/49] Found %d messages in field '%s'", len(msgs), fieldName)
+		log.Printf("[Opcode33/49] Found %d messages in field '%s'", len(msgs), fieldName)
 
 		type historyItem struct {
 			msgMap       map[string]interface{}
@@ -194,7 +194,7 @@ func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64,
 			resolveContactsBatchForUser(ctx, u, uids)
 		}
 
-		// Хронологическая сортировка: от самых старых к самым новым
+		// Sort oldest to newest for chronological replay.
 		sort.SliceStable(historyList, func(i, j int) bool {
 			if historyList[i].msgTime != historyList[j].msgTime {
 				return historyList[i].msgTime < historyList[j].msgTime
@@ -226,7 +226,7 @@ func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64,
 					Opcode:  maxgo.OpcodeRecvMessage,
 					Payload: simulatedPayload,
 				}
-				// Синхронный вызов для строгого сохранения очередности
+				// Replay synchronously to preserve strict message ordering.
 				handleOpcodeMessage(ctx, u, simulatedPkt)
 
 				newEvtID := getEventIDForMaxMsgID(msgID, targetRoomID)
@@ -244,7 +244,7 @@ func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64,
 		}
 		log.Printf("[Backfill Complete] Total items: %d, Added: %d, Updated: %d, Skipped: %d", len(historyList), addedCount, updatedCount, skippedCount)
 
-		// Повторно вызываем синхронизацию закрепа, так как все сообщения из истории импортированы в Matrix
+		// Re-sync pinned message now that history messages exist in Matrix.
 		if targetRoomID != "" {
 			syncChatPinnedMessage(ctx, u, targetChatID, targetRoomID, chatMap)
 		}
@@ -300,8 +300,8 @@ func processHistoryResponse(ctx context.Context, u *User, requestedChatID int64,
 	}
 }
 
-// handleOpcodeSendResponse обрабатывает ответ сервера на SendMessage (Opcode 64).
-// Маппит CID → EventID → MAX MsgID для корректной связи сообщений, а также создает порталы для новых чатов (chat object).
+// handleOpcodeSendResponse handles SendMessage acknowledgments (Opcode 64),
+// mapping CID -> EventID -> MAX MsgID and initializing portals for newly created chats.
 func handleOpcodeSendResponse(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil {
 		log.Printf("[handleOpcodeSendResponse] Packet received without user context, ignoring")
@@ -312,14 +312,13 @@ func handleOpcodeSendResponse(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// 1. Проверяем, вернул ли сервер новый чат (создание диалога через CONTROL new)
+	// Handle newly created chat objects returned for CONTROL "new" dialogs.
 	if chatMap, okChat := payloadMap["chat"].(map[string]interface{}); okChat {
 		newChatID := parseMaxInt64(chatMap["id"])
-		log.Printf(" [MAX Chat Created on Server] New ChatID=%d (type=%v)", newChatID, chatMap["type"])
+		log.Printf("[MAX Chat Created on Server] New ChatID=%d (type=%v)", newChatID, chatMap["type"])
 		if newChatID != 0 {
 			var pending *PendingSearchResult
 
-			// Попробуем сопоставить по CID
 			if msgMap, okMsg := payloadMap["message"].(map[string]interface{}); okMsg {
 				recvCID := parseMaxInt64(msgMap["cid"])
 				if pVal, okP := pendingCreateDialogs.LoadAndDelete(recvCID); okP {
@@ -327,7 +326,6 @@ func handleOpcodeSendResponse(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				}
 			}
 
-			// Или найдем по участникам
 			if pending == nil {
 				if partsMap, okP := chatMap["participants"].(map[string]interface{}); okP {
 					for uidStr := range partsMap {
@@ -371,7 +369,6 @@ func handleOpcodeSendResponse(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 	}
 
-	// 2. Обычный маппинг сообщения
 	msgMap, ok2 := payloadMap["message"].(map[string]interface{})
 	if !ok2 {
 		return

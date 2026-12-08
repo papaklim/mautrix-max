@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// SendUploadNotification sends a chat activity indicator (such as "TEXT" or "PHOTO") via Opcode 65.
 func (c *Client) SendUploadNotification(chatID int64, attachType string) error {
 	payload := map[string]interface{}{
 		"chatId": NewMaxID(chatID),
@@ -15,22 +16,27 @@ func (c *Client) SendUploadNotification(chatID int64, attachType string) error {
 	return c.SendPacket(0, OpcodeUploadTyping, payload)
 }
 
+// SendTypingNotification sends a typing indicator to chatID (Opcode 65).
 func (c *Client) SendTypingNotification(chatID int64) error {
 	return c.SendUploadNotification(chatID, "TEXT")
 }
 
+// SendMessage sends a plain text message to chatID (Opcode 64).
 func (c *Client) SendMessage(chatID int64, text string) (int64, error) {
 	return c.SendMessageWithAttaches(chatID, text, nil)
 }
 
+// SendMessageCID sends a plain text message using a preallocated client message ID.
 func (c *Client) SendMessageCID(chatID int64, cid int64, text string) (int64, error) {
 	return c.SendMessageWithAttachesCID(chatID, cid, text, nil)
 }
 
+// SendMessageWithAttaches sends a message with optional raw attachments.
 func (c *Client) SendMessageWithAttaches(chatID int64, text string, attaches []map[string]interface{}) (int64, error) {
 	return c.SendMessageWithAttachesCID(chatID, 0, text, attaches)
 }
 
+// SendMessageWithAttachesCID sends a message with attachments using a preallocated client message ID.
 func (c *Client) SendMessageWithAttachesCID(chatID int64, cid int64, text string, attaches []map[string]interface{}) (int64, error) {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -43,7 +49,7 @@ func (c *Client) SendMessageWithAttachesCID(chatID int64, cid int64, text string
 	vID := c.viewerID
 	c.mu.Unlock()
 
-	// Для Избранного (Saved Messages) протокол MAX WS требует chatID = 0
+	// Saved Messages requires chatID == 0 in the MAX WebSocket protocol.
 	if (vID != 0 && chatID == vID) || chatID == 0 {
 		chatID = 0
 	}
@@ -62,12 +68,12 @@ func (c *Client) SendMessageWithAttachesCID(chatID int64, cid int64, text string
 	return cid, c.SendPacket(0, OpcodeSendMessage, payload)
 }
 
-// SendMessageWithReply отправляет ответ на существующее сообщение в MAX (Opcode 64 с объектом link).
+// SendMessageWithReply sends a text message replying to replyToMaxMsgID (Opcode 64).
 func (c *Client) SendMessageWithReply(chatID int64, text string, replyToMaxMsgID int64) (int64, error) {
 	return c.SendMessageWithReplyCID(chatID, 0, text, replyToMaxMsgID)
 }
 
-// SendMessageWithReplyCID отправляет ответ с заранее выделенным CID.
+// SendMessageWithReplyCID sends a reply message using a preallocated client message ID.
 func (c *Client) SendMessageWithReplyCID(chatID int64, cid int64, text string, replyToMaxMsgID int64) (int64, error) {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -101,12 +107,12 @@ func (c *Client) SendMessageWithReplyCID(chatID int64, cid int64, text string, r
 	return cid, c.SendPacket(0, OpcodeSendMessage, payload)
 }
 
-// EditMessage отправляет редактирование существующего сообщения в MAX (Opcode 67).
+// EditMessage edits an existing message in MAX (Opcode 67).
 func (c *Client) EditMessage(chatID int64, maxMsgID int64, text string) (int64, error) {
 	return c.EditMessageCID(chatID, 0, maxMsgID, text)
 }
 
-// EditMessageCID отправляет редактирование с заранее выделенным CID.
+// EditMessageCID edits an existing message using a preallocated client message ID.
 func (c *Client) EditMessageCID(chatID int64, cid int64, maxMsgID int64, text string) (int64, error) {
 	if !c.IsConnected() {
 		return 0, fmt.Errorf("client offline")
@@ -129,13 +135,12 @@ func (c *Client) EditMessageCID(chatID int64, cid int64, maxMsgID int64, text st
 	return cid, c.SendPacket(0, OpcodeEditMessage, payload)
 }
 
-// GetMessages запрашивает историю сообщений для диалога (Opcode 49 / 33).
-// count=1 достаточно чтобы узнать реальный userID собеседника из поля message.sender.
+// GetMessages requests up to count historical messages preceding fromMsgID (Opcode 49).
 func (c *Client) GetMessages(chatID int64, fromMsgID int64, count int) error {
 	return c.GetMessagesEx(chatID, fromMsgID, 0, count)
 }
 
-// GetMessagesEx запрашивает историю сообщений с гибкой настройкой forward/backward.
+// GetMessagesEx requests message history with explicit forward and backward counts (Opcode 49).
 func (c *Client) GetMessagesEx(chatID int64, fromMsgID int64, forward, backward int) error {
 	_, err := c.GetMessagesExSeq(chatID, fromMsgID, forward, backward)
 	return err
@@ -151,28 +156,25 @@ func (c *Client) buildGetMessagesPayload(chatID int64, fromMsgID int64, forward,
 	if fromMsgID != 0 {
 		payload.From = NewMaxID(fromMsgID)
 	} else if backward > 0 {
-		// В протоколе MAX для выборки назад во времени (backward) требуется опорная временная метка.
-		// Если fromMsgID не задан, отсчитываем назад от текущего момента времени в миллисекундах.
+		// Backward pagination requires an anchor timestamp; default to now in milliseconds.
 		payload.From = NewMaxID(time.Now().UnixMilli())
 	}
 	return payload
 }
 
-// GetMessagesExSeq запрашивает историю сообщений и возвращает порядковый номер пакета (seq).
+// GetMessagesExSeq requests message history and returns the packet sequence number.
 func (c *Client) GetMessagesExSeq(chatID int64, fromMsgID int64, forward, backward int) (int16, error) {
 	payload := c.buildGetMessagesPayload(chatID, fromMsgID, forward, backward)
 	return c.SendPacketGetSeq(0, OpcodeGetMessages, payload)
 }
 
-// GetMessagesSync синхронно запрашивает историю сообщений с эксклюзивной доставкой ответа по Seq.
+// GetMessagesSync synchronously fetches message history and exclusively captures the matching Seq response.
 func (c *Client) GetMessagesSync(ctx context.Context, chatID int64, fromMsgID int64, forward, backward int) (*Packet, error) {
 	payload := c.buildGetMessagesPayload(chatID, fromMsgID, forward, backward)
 	return c.SendPacketExclusive(ctx, 0, OpcodeGetMessages, payload)
 }
 
-// FocusChat отправляет запрос фокуса на чат (Opcode 49), регистрируя сессию для получения typing-уведомлений (Opcode 129)
-// и обновляя объект чата (включая закрепленные сообщения).
-
+// ReadMessage sends a read receipt up to messageID in chatID (Opcode 50).
 func (c *Client) ReadMessage(chatID int64, messageID int64) error {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -195,10 +197,11 @@ func (c *Client) ReadMessage(chatID int64, messageID int64) error {
 		"messageId": NewMaxID(messageID),
 		"mark":      NewMaxID(time.Now().UnixMilli()),
 	}
-	log.Printf(" [MAX ReadMessage] ChatID=%d MsgID=%d", chatID, messageID)
+	log.Printf("[MAX ReadMessage] ChatID=%d MsgID=%d", chatID, messageID)
 	return c.SendPacket(0, OpcodeReadMessage, payload)
 }
 
+// DeleteMessage deletes a message for all participants in chatID (Opcode 66).
 func (c *Client) DeleteMessage(chatID int64, messageID int64) error {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -225,6 +228,7 @@ func (c *Client) DeleteMessage(chatID int64, messageID int64) error {
 	return c.SendPacket(0, OpcodeDeleteMessage, payload)
 }
 
+// PinMessage pins or unpins a message in chatID (Opcode 55).
 func (c *Client) PinMessage(chatID int64, messageID int64, notify bool) error {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -250,12 +254,13 @@ func (c *Client) PinMessage(chatID int64, messageID int64, notify bool) error {
 	return c.SendPacket(0, OpcodePinMessage, payload)
 }
 
+// PollQueryItem identifies a poll and its containing message for polling updates.
 type PollQueryItem struct {
 	PollID    int64 `json:"pollId"`
 	MessageID int64 `json:"messageId"`
 }
 
-// GetPollUpdates запрашивает актуальное состояние результатов опросов (Opcode 306).
+// GetPollUpdates requests current vote totals for polls in chatID (Opcode 306).
 func (c *Client) GetPollUpdates(chatID int64, polls []PollQueryItem) error {
 	pollsSlice := make([]map[string]interface{}, 0, len(polls))
 	for _, p := range polls {
@@ -268,11 +273,11 @@ func (c *Client) GetPollUpdates(chatID int64, polls []PollQueryItem) error {
 		"chatId": NewMaxID(chatID),
 		"polls":  pollsSlice,
 	}
-	log.Printf(" [MAX GetPollUpdates] Querying %d polls in ChatID=%d (Opcode %d)", len(polls), chatID, OpcodeGetPollUpdates)
+	log.Printf("[MAX GetPollUpdates] Querying %d polls in ChatID=%d (Opcode %d)", len(polls), chatID, OpcodeGetPollUpdates)
 	return c.SendPacket(0, OpcodeGetPollUpdates, payload)
 }
 
-// VotePoll голосует или отзывает голос в опросе (Opcode 304).
+// VotePoll casts or retracts votes in a poll (Opcode 304).
 func (c *Client) VotePoll(chatID, messageID, pollID int64, answerIDs []int64) error {
 	answersExt := make([]interface{}, 0, len(answerIDs))
 	for _, a := range answerIDs {
@@ -288,7 +293,7 @@ func (c *Client) VotePoll(chatID, messageID, pollID int64, answerIDs []int64) er
 	return c.SendPacket(0, OpcodeVotePoll, payload)
 }
 
-// ForwardMessages пересылает одно или несколько сообщений в целевой чат (Opcode 70).
+// ForwardMessages forwards one or more messages to chatID (Opcode 70).
 func (c *Client) ForwardMessages(chatID int64, messageIDs []int64) error {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)

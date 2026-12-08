@@ -9,7 +9,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// ParseLevel преобразует строковое имя уровня в zerolog.Level.
+// ParseLevel converts a level name string into a zerolog.Level.
 func ParseLevel(levelStr string) zerolog.Level {
 	switch strings.ToLower(strings.TrimSpace(levelStr)) {
 	case "trace":
@@ -48,7 +48,7 @@ func (w stdLogBridge) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Setup настраивает единый zerolog-логгер и перенаправляет стандартный пакет log через него.
+// Setup initializes a unified zerolog logger and redirects the standard log package through it.
 func Setup(levelStr, format string) zerolog.Logger {
 	if envLvl := strings.TrimSpace(os.Getenv("LOG_LEVEL")); envLvl != "" {
 		levelStr = envLvl
@@ -69,7 +69,6 @@ func Setup(levelStr, format string) zerolog.Logger {
 
 	logger := zerolog.New(out).Level(lvl).With().Timestamp().Logger()
 
-	// Направляем вызовы стандартного log.Printf в единый zerolog с фильтрацией уровней.
 	log.SetFlags(0)
 	log.SetOutput(stdLogBridge{logger: logger})
 

@@ -20,7 +20,7 @@ var (
 )
 
 func loadMsgMappings() {
-	// Одноразовая миграция из msg_map.json в базу данных (если файл существует)
+	// One-time migration from legacy msg_map.json into the database.
 	mapPath := getDataFilePath("msg_map.json")
 	data, err := os.ReadFile(mapPath)
 	if err == nil && len(data) > 0 {

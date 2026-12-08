@@ -44,9 +44,8 @@ func generateRandomHexToken(numBytes int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// GenerateRegistration генерирует файл registration.yaml для Synapse на основе config.yaml.
-// Если config.yaml отсутствует или содержит плейсхолдеры токенов, автоматически заполняет их
-// криптостойкими случайными значениями и сохраняет config.yaml.
+// GenerateRegistration creates a Synapse registration.yaml from config.yaml,
+// replacing missing or placeholder tokens with random hex secrets and saving config.yaml.
 func GenerateRegistration(cfgPath, regPath string) error {
 	if cfgPath == "" {
 		cfgPath = "config.yaml"

@@ -8,11 +8,12 @@ import (
 	"time"
 )
 
-// CreateDialog создает новый 1-on-1 диалог с пользователем на сервере MAX через Opcode 64 (CONTROL event: "new").
+// CreateDialog creates a new 1-on-1 dialog with targetUserID (Opcode 64 CONTROL "new").
 func (c *Client) CreateDialog(targetUserID int64) (int64, error) {
 	return c.CreateDialogCID(targetUserID, 0)
 }
 
+// CreateDialogCID creates a new 1-on-1 dialog using a preallocated client message ID.
 func (c *Client) CreateDialogCID(targetUserID int64, cid int64) (int64, error) {
 	readyCtx, cancel := context.WithTimeout(c.lifecycleContext(nil), 15*time.Second)
 	err := c.EnsureReady(readyCtx)
@@ -38,17 +39,16 @@ func (c *Client) CreateDialogCID(targetUserID int64, cid int64) (int64, error) {
 		},
 		"notify": true,
 	}
-	log.Printf(" [MAX CreateDialog] Creating 1-on-1 dialog with UserID=%d via Opcode 64 (CID=%d)...", targetUserID, cid)
+	log.Printf("[MAX CreateDialog] Creating 1-on-1 dialog with UserID=%d via Opcode 64 (CID=%d)...", targetUserID, cid)
 	return cid, c.SendPacket(0, OpcodeSendMessage, payload)
 }
 
+// GetChats requests up to count chats (Opcode 32).
 func (c *Client) GetChats(count int) error {
 	return c.GetChatsWithIDs(count, nil)
 }
 
-// GetChatsWithIDs запрашивает список чатов с указанием конкретных chatID.
-// При передаче пустого списка сервер MAX возвращает contacts:[] (пустой список).
-// Передача конкретных chatID может вернуть профили пользователей.
+// GetChatsWithIDs requests chats or contact profiles for specific IDs (Opcode 32).
 func (c *Client) GetChatsWithIDs(count int, chatIDs []int64) error {
 	if count <= 0 {
 		count = 50
@@ -60,6 +60,8 @@ func (c *Client) GetChatsWithIDs(count int, chatIDs []int64) error {
 	return c.SendPacket(0, OpcodeGetChats, payload)
 }
 
+// FocusChat focuses a chat (Opcode 49), registering the session for typing notifications (Opcode 129)
+// and refreshing chat metadata including pinned messages.
 func (c *Client) FocusChat(chatID int64) error {
 	if !c.IsConnected() || chatID == 0 {
 		return nil
@@ -73,12 +75,12 @@ func (c *Client) FocusChat(chatID int64) error {
 	return c.SendPacket(0, OpcodeGetChat, payload)
 }
 
-// SubscribeToChat оставлен для обратной совместимости.
+// SubscribeToChat is a no-op retained for backward compatibility.
 func (c *Client) SubscribeToChat(chatID int64) error {
 	return nil
 }
 
-// ResolveLink запрашивает информацию о ссылке-приглашении (Opcode 89).
+// ResolveLink resolves metadata for a chat invite link (Opcode 89).
 func (c *Client) ResolveLink(ctx context.Context, link string) (map[string]interface{}, error) {
 	link = strings.TrimSpace(link)
 	if !strings.HasPrefix(link, "http") && !strings.HasPrefix(link, "join/") {
@@ -94,7 +96,7 @@ func (c *Client) ResolveLink(ctx context.Context, link string) (map[string]inter
 	return nil, fmt.Errorf("unexpected payload format")
 }
 
-// JoinChatByLink присоединяет аккаунт к чату по ссылке-приглашению (Opcode 57).
+// JoinChatByLink joins a chat or channel using an invite link (Opcode 57).
 func (c *Client) JoinChatByLink(ctx context.Context, link string) (map[string]interface{}, error) {
 	link = strings.TrimSpace(link)
 	if !strings.HasPrefix(link, "http") && !strings.HasPrefix(link, "join/") {
@@ -110,49 +112,49 @@ func (c *Client) JoinChatByLink(ctx context.Context, link string) (map[string]in
 	return nil, fmt.Errorf("unexpected payload format")
 }
 
-// LeaveChat выходит из группового чата или канала в MAX (Opcode 58).
+// LeaveChat leaves a group chat or channel (Opcode 58).
 func (c *Client) LeaveChat(ctx context.Context, chatID int64) error {
-	log.Printf(" [MAX LeaveChat] Sending Opcode 58 for ChatID=%d", chatID)
+	log.Printf("[MAX LeaveChat] Sending Opcode 58 for ChatID=%d", chatID)
 	pkt, err := c.SendPacketWithResponse(ctx, 0, OpcodeLeaveChat, map[string]interface{}{
 		"chatId": NewMaxID(chatID),
 	})
 	if err != nil {
-		log.Printf(" [MAX LeaveChat] Error for ChatID=%d: %v", chatID, err)
+		log.Printf("[MAX LeaveChat] Error for ChatID=%d: %v", chatID, err)
 		return err
 	}
-	log.Printf(" [MAX LeaveChat] Successfully left ChatID=%d: %+v", chatID, pkt.Payload)
+	log.Printf("[MAX LeaveChat] Successfully left ChatID=%d: %+v", chatID, pkt.Payload)
 	return nil
 }
 
-// DeleteChat полностью удаляет чат/диалог в MAX (Opcode 52).
+// DeleteChat permanently deletes a chat or dialog (Opcode 52).
 func (c *Client) DeleteChat(ctx context.Context, chatID int64) error {
 	log.Printf("[MAX DeleteChat] Sending Opcode 52 for ChatID=%d", chatID)
 	pkt, err := c.SendPacketWithResponse(ctx, 0, OpcodeDeleteChat, map[string]interface{}{
 		"chatId": NewMaxID(chatID),
 	})
 	if err != nil {
-		log.Printf(" [MAX DeleteChat] Error for ChatID=%d: %v", chatID, err)
+		log.Printf("[MAX DeleteChat] Error for ChatID=%d: %v", chatID, err)
 		return err
 	}
-	log.Printf(" [MAX DeleteChat] Successfully deleted ChatID=%d: %+v", chatID, pkt.Payload)
+	log.Printf("[MAX DeleteChat] Successfully deleted ChatID=%d: %+v", chatID, pkt.Payload)
 	return nil
 }
 
-// ClearChat очищает сообщения чата в MAX (Opcode 54).
+// ClearChat clears message history in a chat (Opcode 54).
 func (c *Client) ClearChat(ctx context.Context, chatID int64) error {
-	log.Printf(" [MAX ClearChat] Sending Opcode 54 for ChatID=%d", chatID)
+	log.Printf("[MAX ClearChat] Sending Opcode 54 for ChatID=%d", chatID)
 	pkt, err := c.SendPacketWithResponse(ctx, 0, OpcodeClearChat, map[string]interface{}{
 		"chatId": NewMaxID(chatID),
 	})
 	if err != nil {
-		log.Printf(" [MAX ClearChat] Error for ChatID=%d: %v", chatID, err)
+		log.Printf("[MAX ClearChat] Error for ChatID=%d: %v", chatID, err)
 		return err
 	}
-	log.Printf(" [MAX ClearChat] Successfully cleared ChatID=%d: %+v", chatID, pkt.Payload)
+	log.Printf("[MAX ClearChat] Successfully cleared ChatID=%d: %+v", chatID, pkt.Payload)
 	return nil
 }
 
-// AddChatMembers добавляет пользователей в групповой чат или канал в MAX (Opcode 77 с operation "add").
+// AddChatMembers adds users to a group chat or channel (Opcode 77, operation "add").
 func (c *Client) AddChatMembers(ctx context.Context, chatID int64, userIDs []int64) error {
 	uids := make([]*MaxExtValue, len(userIDs))
 	for i, id := range userIDs {
@@ -174,7 +176,7 @@ func (c *Client) AddChatMembers(ctx context.Context, chatID int64, userIDs []int
 	return nil
 }
 
-// RemoveChatMember удаляет пользователя из группового чата или канала в MAX (Opcode 77 с operation "remove").
+// RemoveChatMember removes a user from a group chat or channel (Opcode 77, operation "remove").
 func (c *Client) RemoveChatMember(ctx context.Context, chatID int64, userID int64) error {
 	payload := map[string]interface{}{
 		"chatId":    NewMaxID(chatID),
@@ -191,7 +193,7 @@ func (c *Client) RemoveChatMember(ctx context.Context, chatID int64, userID int6
 	return nil
 }
 
-// GetChat запрашивает детальную информацию о чате через Opcode 49 (GetChat).
+// GetChat fetches detailed chat metadata (Opcode 49).
 func (c *Client) GetChat(ctx context.Context, chatID int64) (map[string]interface{}, error) {
 	payload := map[string]interface{}{
 		"chatId":      NewMaxID(chatID),
@@ -213,7 +215,7 @@ func (c *Client) GetChat(ctx context.Context, chatID int64) (map[string]interfac
 	return m, nil
 }
 
-// GetChatInviteLink возвращает ссылку-приглашение в чат (Opcode 49 / chat link).
+// GetChatInviteLink returns the invite link for a chat (Opcode 49).
 func (c *Client) GetChatInviteLink(ctx context.Context, chatID int64) (string, error) {
 	chatRaw, err := c.GetChat(ctx, chatID)
 	if err != nil {
@@ -231,7 +233,7 @@ func (c *Client) GetChatInviteLink(ctx context.Context, chatID int64) (string, e
 	return link, nil
 }
 
-// CreateChatOrChannel создает новый групповой чат или канал в MAX (Opcode 64 с CONTROL-вложением).
+// CreateChatOrChannel creates a new group chat or channel (Opcode 64 with a CONTROL attachment).
 func (c *Client) CreateChatOrChannel(ctx context.Context, title string, chatType string, userIDs []int64) (*GlobalSearchChat, error) {
 	if chatType == "" {
 		chatType = "CHAT"

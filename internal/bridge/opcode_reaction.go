@@ -9,7 +9,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// handleOpcodeReaction обрабатывает входящие реакции из MAX (Opcode 155 / 156 / 178).
+// handleOpcodeReaction handles incoming MAX reactions (Opcodes 155, 156, 178).
 func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil {
 		return
@@ -29,7 +29,7 @@ func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var reactionsToSync []reactionItem
 	var isOurReaction bool
 
-	// 1. Проверяем структуру reactionInfo (встречается в Opcode 156 / 178)
+	// Check reactionInfo structure (Opcode 156 / 178).
 	if rInfo, ok := payloadMap["reactionInfo"].(map[string]interface{}); ok && rInfo != nil {
 		yourRxn := ""
 		if y, ok := rInfo["yourReaction"].(string); ok && y != "" {
@@ -50,7 +50,7 @@ func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 		}
 	} else if counters, ok := payloadMap["counters"].([]interface{}); ok && len(counters) > 0 {
-		// 2. Проверяем прямой массив counters (Opcode 155 - пуш обновления реакций в чате)
+		// Direct counters array (Opcode 155 reaction push).
 		for _, c := range counters {
 			if cMap, ok := c.(map[string]interface{}); ok {
 				if r, ok := cMap["reaction"].(string); ok && r != "" {
@@ -62,7 +62,6 @@ func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 		}
 	} else if rMap, ok := payloadMap["reaction"].(map[string]interface{}); ok && rMap != nil {
-		// 3. Проверяем объект reaction
 		if idVal, ok := rMap["id"].(string); ok && idVal != "" {
 			isOurReaction = true
 			reactionsToSync = append(reactionsToSync, reactionItem{Emoji: idVal, IsOur: true})
@@ -160,10 +159,10 @@ func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 						rxnIntent = as.BotIntent()
 					}
 				} else if cType == "GROUP" || chatID < 0 {
-					// В группах при отсутствии конкретного автора реакция выставляется сервисным ботом
+					// In groups without an explicit author, attribute the reaction to the bridge bot.
 					rxnIntent = as.BotIntent()
 				} else {
-					// Для 1-on-1 диалогов определяем реальный UID собеседника
+					// Resolve peer user ID for 1-on-1 dialogs.
 					ghostID := chatID
 					if u != nil {
 						if mappedUID, ok := u.ChatToUserID.Load(chatID); ok {

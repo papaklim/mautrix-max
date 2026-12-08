@@ -28,7 +28,7 @@ var controlCommandGroups = []commandGroup{
 	{name: "portals", handler: handlePortalCommands},
 }
 
-// handleControlRoomCommands обрабатывает команды управления ботом в служебной/DM комнате управления или сервисные команды из порталов.
+// handleControlRoomCommands dispatches bot commands sent in the control DM or prefixed portal commands.
 func handleControlRoomCommands(ctx context.Context, u *User, evt *event.Event, body string) bool {
 	if !HasPermission(evt.Sender, PermissionUser) {
 		log.Printf("[Permissions] Ignored unauthorized command attempt from %s", evt.Sender)

@@ -15,8 +15,8 @@ import (
 var lastChatPinnedMsgID = cache.NewTTLCache[int64, int64](5000, 24*time.Hour)
 var lastChatPinnedMsgMap = cache.NewTTLCache[int64, map[string]interface{}](5000, 24*time.Hour)
 
-// ensureUserModeratorInRoom проверяет и при необходимости устанавливает уровень прав пользователя 50 (Moderator).
-// Это позволяет закреплять сообщения и модерировать чат, но блокирует звонки (требующие PL 100).
+// ensureUserModeratorInRoom ensures userMXID has power level 50 (moderator),
+// allowing pinning and moderation while blocking calls (which require PL 100).
 func ensureUserModeratorInRoom(ctx context.Context, as *appservice.AppService, roomID id.RoomID, userMXID id.UserID) {
 	if roomID == "" || userMXID == "" || as == nil {
 		return
@@ -49,7 +49,7 @@ func ensureUserModeratorInRoom(ctx context.Context, as *appservice.AppService, r
 	}
 }
 
-// setRoomPinnedEvent устанавливает закрепленное сообщение в комнате Matrix.
+// setRoomPinnedEvent sets the pinned message in a Matrix room.
 func setRoomPinnedEvent(ctx context.Context, roomID id.RoomID, eventID id.EventID) {
 	if roomID == "" || eventID == "" || as == nil {
 		return
@@ -70,7 +70,7 @@ func setRoomPinnedEvent(ctx context.Context, roomID id.RoomID, eventID id.EventI
 	}
 }
 
-// clearRoomPinnedEvents очищает список закрепленных сообщений в комнате Matrix.
+// clearRoomPinnedEvents clears all pinned messages in a Matrix room.
 func clearRoomPinnedEvents(ctx context.Context, roomID id.RoomID) {
 	if roomID == "" || as == nil {
 		return
@@ -91,7 +91,7 @@ func clearRoomPinnedEvents(ctx context.Context, roomID id.RoomID) {
 	}
 }
 
-// bridgeSingleMaxMessage пересылает одиночное сообщение из MAX в Matrix, чтобы получить его EventID.
+// bridgeSingleMaxMessage bridges a single MAX message to Matrix and returns its EventID.
 func bridgeSingleMaxMessage(ctx context.Context, u *User, chatID int64, roomID id.RoomID, msgMap map[string]interface{}) id.EventID {
 	if roomID == "" || msgMap == nil {
 		return ""
@@ -115,8 +115,7 @@ func bridgeSingleMaxMessage(ctx context.Context, u *User, chatID int64, roomID i
 	return getEventIDForMaxMsgID(msgID, roomID)
 }
 
-// syncChatPinnedMessage извлекает информацию о закрепленном сообщении из объекта чата MAX
-// и транслирует её в комнату Matrix через событие m.room.pinned_events.
+// syncChatPinnedMessage syncs a MAX chat's pinned message into Matrix m.room.pinned_events.
 func syncChatPinnedMessage(ctx context.Context, u *User, chatID int64, roomID id.RoomID, chatMap map[string]interface{}) {
 	if roomID == "" {
 		return
@@ -174,7 +173,7 @@ func syncChatPinnedMessage(ctx context.Context, u *User, chatID int64, roomID id
 	if eventID != "" {
 		setRoomPinnedEvent(ctx, roomID, eventID)
 	} else {
-		// Сообщение закрепа еще не выгружено в Matrix — запрашиваем его у сервера MAX
+		// Pinned message is not in Matrix yet; fetch it from MAX.
 		if u != nil {
 			go func(targetUser *User, cID, pMsgID int64, targetRoom id.RoomID) {
 				if getEventIDForMaxMsgID(pMsgID, targetRoom) == "" {
@@ -188,8 +187,7 @@ func syncChatPinnedMessage(ctx context.Context, u *User, chatID int64, roomID id
 	}
 }
 
-// handleOutgoingMatrixPinnedEvents обрабатывает закрепление/открепление сообщений пользователем в Element
-// и транслирует изменение в мессенджер MAX через Opcode 55 (PinMessage).
+// handleOutgoingMatrixPinnedEvents relays Matrix m.room.pinned_events changes to MAX via Opcode 55.
 func handleOutgoingMatrixPinnedEvents(ctx context.Context, user *User, evt *event.Event, targetChatID int64) {
 	if user == nil || user.MaxClient == nil || !user.MaxClient.IsConnected() || targetChatID == 0 {
 		return

@@ -54,7 +54,7 @@ func sendEventWithRelayedMarker(ctx context.Context, intent *appservice.IntentAP
 	return intent.SendMessageEvent(ctx, roomID, evtType, payload)
 }
 
-// ghostIntents кэш: chatID -> *appservice.IntentAPI
+// ghostIntents caches chatID -> *appservice.IntentAPI.
 var ghostIntents sync.Map
 var ghostDisplayNames sync.Map
 var ghostAvatars sync.Map
@@ -164,12 +164,12 @@ func selectContactClient(u *User) *maxgo.Client {
 	return getAnyOnlineClient()
 }
 
-// resolveContactProfile детерминированно находит профиль контакта от любого активного клиента.
+// resolveContactProfile resolves a contact profile using any available online client.
 func resolveContactProfile(ctx context.Context, targetID int64) (string, string) {
 	return resolveContactProfileForUser(ctx, nil, targetID)
 }
 
-// resolveContactProfileForUser находит профиль контакта через память -> БД -> negative cache -> singleflight Opcode 32.
+// resolveContactProfileForUser resolves a contact profile via memory -> DB -> negative cache -> singleflight Opcode 32.
 func resolveContactProfileForUser(ctx context.Context, u *User, targetID int64) (string, string) {
 	if targetID <= 0 {
 		return "", ""
@@ -178,13 +178,13 @@ func resolveContactProfileForUser(ctx context.Context, u *User, targetID int64) 
 		ctx = context.Background()
 	}
 
-	// 1-2. Проверяем память и локальную БД
+	// Check in-memory cache and local database.
 	realName, avatarURL := lookupCachedOrDBContact(targetID)
 	if realName != "" {
 		return realName, avatarURL
 	}
 
-	// 3. Проверяем negative cache (чтобы не бомбардировать сервер несуществующими ID)
+	// Check negative cache to avoid repeated queries for unknown IDs.
 	if ts, ok := unresolvedContacts.Load(targetID); ok && time.Since(ts) < unresolvedContactTTL {
 		return "", avatarURL
 	}
@@ -215,13 +215,13 @@ func resolveContactProfileForUser(ctx context.Context, u *User, targetID int64) 
 		close(flight.done)
 	}()
 
-	// Повторная проверка после входа в singleflight
+	// Re-check cache after acquiring singleflight.
 	if name, av := lookupCachedOrDBContact(targetID); name != "" {
 		flight.name, flight.avatarURL = name, av
 		return name, av
 	}
 
-	// 5. Синхронный запрос профиля по Opcode 32 (с ожиданием ответа по Seq)
+	// Synchronous Opcode 32 profile lookup correlated by Seq.
 	client := selectContactClient(u)
 	if client != nil && client.IsConnected() {
 		reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -253,7 +253,7 @@ func resolveContactProfileForUser(ctx context.Context, u *User, targetID int64) 
 	return realName, avatarURL
 }
 
-// resolveContactsBatchForUser пакетно разрешает профили контактов чанками по 50 за 1 RTT на чанк.
+// resolveContactsBatchForUser resolves contact profiles in batches of 50 (one RTT per chunk).
 func resolveContactsBatchForUser(ctx context.Context, u *User, ids []int64) map[int64]contactResolvedInfo {
 	result := make(map[int64]contactResolvedInfo, len(ids))
 	if len(ids) == 0 {
@@ -325,7 +325,7 @@ func resolveContactsBatchForUser(ctx context.Context, u *User, ids []int64) map[
 	return result
 }
 
-// getGhostMXID возвращает MXID ghost-пользователя для чата
+// getGhostMXID returns the Matrix ghost MXID for chatID.
 func getGhostMXID(chatID int64) id.UserID {
 	return id.UserID(fmt.Sprintf("@max_%d:%s", chatID, as.HomeserverDomain))
 }
@@ -338,9 +338,8 @@ func getChannelGhostMXID(chatID int64) id.UserID {
 	return id.UserID(fmt.Sprintf("@max_chan_%d:%s", absID, as.HomeserverDomain))
 }
 
-// parseGhostTargetID извлекает chatID/userID из ghost MXID.
-// Для обычных пользователей (@max_<id>:domain) возвращает id (> 0).
-// Для каналов (@max_chan_<id>:domain) возвращает -id (< 0).
+// parseGhostTargetID extracts the MAX user or channel ID from a ghost MXID.
+// Regular users (@max_<id>:domain) return +id; channels (@max_chan_<id>:domain) return -id.
 func parseGhostTargetID(mxid id.UserID) int64 {
 	lp := mxid.Localpart()
 	if strings.HasPrefix(lp, "max_chan_") {
@@ -354,8 +353,7 @@ func parseGhostTargetID(mxid id.UserID) int64 {
 	return 0
 }
 
-// prepareGhostProfile гарантирует, что у госта установлены имя и аватарка
-// ДО того, как он будет приглашен или вступит в комнату Matrix.
+// prepareGhostProfile ensures the ghost has display name and avatar set before joining any Matrix room.
 func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targetID int64) {
 	if ghost == nil || targetID == 0 {
 		return
@@ -364,12 +362,11 @@ func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targe
 	pCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// 1. Регистрация госта (idempotent)
 	if err := ghost.EnsureRegistered(pCtx); err != nil {
 		log.Printf("[Ghost Profile] EnsureRegistered failed for %s: %v", ghost.UserID, err)
 	}
 
-	// 2. Обработка обычного контакта (targetID > 0)
+	// Regular user contact (targetID > 0).
 	if targetID > 0 {
 		realName, avatarURL := resolveContactProfile(pCtx, targetID)
 
@@ -384,7 +381,7 @@ func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targe
 			}
 		}
 
-		// Устанавливаем DisplayName ДО входа в комнату (сохраняем в кэш строго при успехе)
+		// Set display name before joining; cache only on success.
 		if realName != "" {
 			formattedName := realName
 			if AppConfig.Bridge.DisplayNameSuffix != "" {
@@ -401,7 +398,7 @@ func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targe
 			}
 		}
 
-		// Устанавливаем AvatarURL ДО входа в комнату
+		// Set avatar URL before joining.
 		if avatarMXC != "" {
 			curAv, _ := ghost.GetOwnAvatarURL(pCtx)
 			if string(curAv.CUString()) != avatarMXC {
@@ -428,7 +425,7 @@ func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targe
 		return
 	}
 
-	// 3. Обработка канала / группы (targetID < 0)
+	// Channel or group ghost (targetID < 0).
 	if targetID < 0 {
 		chanTitle := getContactTitle(targetID)
 		if chanTitle != "" {
@@ -486,7 +483,7 @@ func prepareGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targe
 	}
 }
 
-// getChannelGhostIntent возвращает intent госта для канала или группы
+// getChannelGhostIntent returns the ghost intent for a channel or group.
 func getChannelGhostIntent(ctx context.Context, chatID int64, title, avatarURL string) *appservice.IntentAPI {
 	if chatID >= 0 {
 		return nil
@@ -520,13 +517,13 @@ func getChannelGhostIntent(ctx context.Context, chatID int64, title, avatarURL s
 	return intent
 }
 
-// getGhostIntent возвращает (и при необходимости создаёт) intent ghost-пользователя для chatID.
-// Для каналов и групп (chatID < 0) создает госта с названием и аватаркой канала.
+// getGhostIntent returns (and registers if needed) the ghost intent for chatID.
+// For channels and groups (chatID < 0), it uses the channel ghost with its title and avatar.
 func getGhostIntent(ctx context.Context, chatID int64) *appservice.IntentAPI {
 	if as == nil {
 		return nil
 	}
-	// Специальные чаты
+	// Special system chats.
 	if chatID == 0 || isMaxSystemBotChatIDForUser(nil, chatID) {
 		return nil
 	}
@@ -534,7 +531,6 @@ func getGhostIntent(ctx context.Context, chatID int64) *appservice.IntentAPI {
 		return getChannelGhostIntent(ctx, chatID, "", "")
 	}
 
-	// Проверяем кэш. Если профиль еще не был настроен, конфигурируем его.
 	if cached, ok := ghostIntents.Load(chatID); ok {
 		intent := cached.(*appservice.IntentAPI)
 		if _, okName := ghostDisplayNames.Load(chatID); !okName {
@@ -546,19 +542,17 @@ func getGhostIntent(ctx context.Context, chatID int64) *appservice.IntentAPI {
 	ghostMXID := getGhostMXID(chatID)
 	intent := as.Intent(ghostMXID)
 
-	// Регистрируем ghost на Synapse (idempotent)
 	if err := intent.EnsureRegistered(ctx); err != nil {
 		log.Printf("[Ghost] EnsureRegistered for %s failed: %v", ghostMXID, err)
 	}
 
-	// Предварительно настраиваем профиль госта ДО добавления в любые комнаты
 	prepareGhostProfile(ctx, intent, chatID)
 
 	ghostIntents.Store(chatID, intent)
 	return intent
 }
 
-// syncGhostProfile обновляет имя и чистую аватарку ghost-пользователя (без бейджа)
+// syncGhostProfile updates a ghost's display name and unbadged avatar.
 func syncGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targetID int64, displayName, avatarURL string) {
 	if ghost == nil {
 		return
@@ -589,11 +583,10 @@ func syncGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targetID
 		cachedMXCVal, hasMXC := ghostAvatarMXCs.Load(targetID)
 		cachedMXC, _ := cachedMXCVal.(string)
 
-		// 1. Проверяем текущий аватар госта в Synapse
 		curAvatar, _ := ghost.GetOwnAvatarURL(sCtx)
 		curAvatarStr := string(curAvatar.CUString())
 
-		// Если в Synapse уже установлен аватар и ссылка в MAX не менялась
+		// Skip upload if the Synapse avatar is already set and the MAX URL has not changed.
 		if curAvatarStr != "" && (curAvatarStr == cachedMXC || (loaded && oldAv == avatarURL && oldAv != "")) {
 			ghostAvatars.Store(targetID, avatarURL)
 			ghostAvatarMXCs.Store(targetID, curAvatarStr)
@@ -603,12 +596,10 @@ func syncGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targetID
 			return
 		}
 
-		// Если ссылка в MAX не менялась и есть закэшированный MXC — аватар уже синхронизирован
 		if loaded && oldAv == avatarURL && hasMXC && cachedMXC != "" {
 			return
 		}
 
-		// Иначе ссылка в MAX изменилась или аватар еще не загружен: загружаем в Synapse
 		ghostAvatars.Store(targetID, avatarURL)
 		resp, err := ghost.UploadLink(sCtx, avatarURL)
 		if err == nil && resp != nil && resp.ContentURI.CUString() != "" {
@@ -627,7 +618,7 @@ func syncGhostProfile(ctx context.Context, ghost *appservice.IntentAPI, targetID
 	}
 }
 
-// normalizeTimestamp переводит временные метки (в секундах или миллисекундах) в формат миллисекунд Matrix.
+// normalizeTimestamp converts a Unix timestamp in seconds or milliseconds to Matrix milliseconds.
 func normalizeTimestamp(ts int64) int64 {
 	if ts <= 0 {
 		return 0
@@ -638,13 +629,8 @@ func normalizeTimestamp(ts int64) int64 {
 	return ts
 }
 
-// sendGhostE2EEEvent отправляет сообщение от имени ghost-пользователя.
-//
-// Архитектура: ghost отправляет незашифрованный m.room.message напрямую.
-// Appservice virtual users могут обходить шифрование комнаты — это стандарт для мостов
-// (mautrix-telegram, mautrix-whatsapp используют тот же подход).
-// Бот использует E2EE для своих уведомлений, ghost'ы — plaintext для сообщений из MAX.
-// sendGhostE2EERaw отправляет произвольное сообщение (включая MSC-расширения) от имени ghost-пользователя.
+// sendGhostE2EERaw sends an arbitrary message payload (including MSC extensions) as the ghost user.
+// Virtual AppService users send plaintext m.room.message events directly while the bridge bot uses E2EE for notices.
 func sendGhostE2EERaw(ctx context.Context, roomID id.RoomID, content interface{}, ghost *appservice.IntentAPI, ts int64) id.EventID {
 	if roomID == "" {
 		log.Printf("[Ghost Send ERROR] sendGhostE2EERaw called with empty roomID, dropping event")
@@ -682,7 +668,7 @@ func sendGhostE2EERaw(ctx context.Context, roomID id.RoomID, content interface{}
 			}
 		}
 
-		// Fallback на бота
+		// Fallback to bot intent.
 		respFB, errFB := sendEventWithRelayedMarker(ctx, as.BotIntent(), roomID, event.EventMessage, fallbackContent, ts)
 		if errFB == nil && respFB != nil && respFB.EventID != "" {
 			selfRelayedEventIDs.Store(respFB.EventID, true)
@@ -690,7 +676,7 @@ func sendGhostE2EERaw(ctx context.Context, roomID id.RoomID, content interface{}
 		}
 	} else if resp != nil && resp.EventID != "" {
 		selfRelayedEventIDs.Store(resp.EventID, true)
-		debugLog(" [Ghost MSG Raw] Sent event from %s to %s (EventID=%s)", sendIntent.UserID, roomID, resp.EventID)
+		debugLog("[Ghost MSG Raw] Sent event from %s to %s (EventID=%s)", sendIntent.UserID, roomID, resp.EventID)
 		return resp.EventID
 	}
 	return ""
@@ -723,7 +709,7 @@ func sendGhostE2EESticker(ctx context.Context, roomID id.RoomID, content event.M
 		}
 	} else if resp != nil && resp.EventID != "" {
 		selfRelayedEventIDs.Store(resp.EventID, true)
-		log.Printf(" [Ghost Sticker] Sent sticker from %s to %s (EventID=%s)", sendIntent.UserID, roomID, resp.EventID)
+		log.Printf("[Ghost Sticker] Sent sticker from %s to %s (EventID=%s)", sendIntent.UserID, roomID, resp.EventID)
 		return resp.EventID
 	}
 	return ""
@@ -769,13 +755,13 @@ func sendGhostE2EEReaction(ctx context.Context, roomID id.RoomID, targetEventID 
 		}
 	} else if resp != nil && resp.EventID != "" {
 		selfRelayedEventIDs.Store(resp.EventID, true)
-		log.Printf(" [Ghost Reaction] Sent m.reaction (%s) on %s from %s to %s (EventID=%s)", emoji, targetEventID, sendIntent.UserID, roomID, resp.EventID)
+		log.Printf("[Ghost Reaction] Sent m.reaction (%s) on %s from %s to %s (EventID=%s)", emoji, targetEventID, sendIntent.UserID, roomID, resp.EventID)
 		return resp.EventID
 	}
 	return ""
 }
 
-// sendGhostE2EEMessage отправляет текстовое сообщение от ghost-пользователя
+// sendGhostE2EEMessage sends a text message as the ghost user.
 func sendGhostE2EEMessage(ctx context.Context, roomID id.RoomID, msg string, ghost *appservice.IntentAPI, ts int64) id.EventID {
 	content := event.MessageEventContent{
 		MsgType: event.MsgText,
@@ -789,7 +775,7 @@ func sendGhostE2EEMessage(ctx context.Context, roomID id.RoomID, msg string, gho
 	return sendGhostE2EEEvent(ctx, roomID, content, ghost, ts)
 }
 
-// sendGhostE2EEEdit отправляет редактирование существующего сообщения в Matrix (m.replace)
+// sendGhostE2EEEdit sends an m.replace edit event for targetEventID.
 func sendGhostE2EEEdit(ctx context.Context, roomID id.RoomID, targetEventID id.EventID, newText string, ghost *appservice.IntentAPI, ts int64) id.EventID {
 	if roomID == "" {
 		log.Printf("[Ghost Send ERROR] sendGhostE2EEEdit called with empty roomID, dropping edit")
@@ -831,16 +817,15 @@ func sendGhostE2EEEdit(ctx context.Context, roomID id.RoomID, targetEventID id.E
 		}
 	} else if resp != nil && resp.EventID != "" {
 		selfRelayedEventIDs.Store(resp.EventID, true)
-		log.Printf(" [Ghost Edit SUCCESS] Edited event %s in room %s to '%s'", targetEventID, roomID, newText)
+		log.Printf("[Ghost Edit SUCCESS] Edited event %s in room %s to '%s'", targetEventID, roomID, newText)
 		return resp.EventID
 	}
 	return ""
 }
 
-// sendGhostE2EEReply отправляет отвеченное текстовое сообщение (reply/quote) в Matrix E2EE комнату.
-// Если targetEventID известен (сообщение уже есть в Matrix) — формирует полноценный Matrix Rich Reply (m.in_reply_to).
-// Если targetEventID пустой (сообщение отправлено до запуска моста / не засинхронизировано) — формирует
-// визуальную цитату через HTML blockquote с понятным именем автора цитаты.
+// sendGhostE2EEReply sends a reply message to roomID.
+// When targetEventID is known, it formats a standard Matrix rich reply (m.in_reply_to);
+// otherwise it falls back to a visual HTML blockquote with the quoted author's name.
 func sendGhostE2EEReply(ctx context.Context, roomID id.RoomID, targetEventID id.EventID, repliedSenderMXID string, repliedSenderName string, repliedText string, replyText string, ghost *appservice.IntentAPI, ts int64) id.EventID {
 	if roomID == "" {
 		log.Printf("[Ghost Send ERROR] sendGhostE2EEReply called with empty roomID, dropping reply")
@@ -867,13 +852,12 @@ func sendGhostE2EEReply(ctx context.Context, roomID id.RoomID, targetEventID id.
 
 	var content event.MessageEventContent
 	if targetEventID != "" {
-		// Стандартный Matrix reply по спецификации MSC2676
+		// Standard Matrix rich reply (MSC2676).
 		formattedBody := fmt.Sprintf(`<mx-reply><blockquote><a href="https://matrix.to/#/%s/%s">In reply to</a> <a href="https://matrix.to/#/%s">%s</a><br />%s</blockquote></mx-reply>%s`,
 			roomID, targetEventID, repliedSenderMXID, html.EscapeString(authorTitle),
 			strings.ReplaceAll(html.EscapeString(repliedText), "\n", "<br />"),
 			replyHTML)
 
-		// Формируем plainBody с префиксом '> ' на каждой строке цитаты
 		quotedLines := strings.Split(repliedText, "\n")
 		var quotedBody strings.Builder
 		quotedBody.WriteString(fmt.Sprintf("> <%s>", authorTitle))
@@ -898,8 +882,7 @@ func sendGhostE2EEReply(ctx context.Context, roomID id.RoomID, targetEventID id.
 			},
 		}
 	} else {
-		// Фоллбек: сообщение из MAX ссылается на старое событие, которого еще нет в базе Matrix.
-		// Используем визуальную HTML-цитату с именем автора.
+		// Fallback for replies to historical MAX messages not present in Matrix.
 		formattedBody := fmt.Sprintf(`<blockquote><b>%s:</b><br />%s</blockquote>%s`,
 			html.EscapeString(authorTitle),
 			strings.ReplaceAll(html.EscapeString(repliedText), "\n", "<br />"),
@@ -945,14 +928,13 @@ func sendGhostE2EEReply(ctx context.Context, roomID id.RoomID, targetEventID id.
 		}
 	} else if resp != nil && resp.EventID != "" {
 		selfRelayedEventIDs.Store(resp.EventID, true)
-		log.Printf(" [Ghost Reply SUCCESS] Sent reply (targetEvent=%s) in room %s: '%s'", targetEventID, roomID, replyText)
+		log.Printf("[Ghost Reply SUCCESS] Sent reply (targetEvent=%s) in room %s: '%s'", targetEventID, roomID, replyText)
 		return resp.EventID
 	}
 	return ""
 }
 
-
-// isSelfGhostForRoom проверяет, является ли ghostMXID ghost-пользователем владельца комнаты roomID
+// isSelfGhostForRoom reports whether ghostMXID is the room owner's own MAX ghost.
 func isSelfGhostForRoom(ghostMXID id.UserID, roomID id.RoomID) bool {
 	if ghostMXID == "" || roomID == "" {
 		return false
@@ -979,7 +961,7 @@ func isSelfGhostForRoom(ghostMXID id.UserID, roomID id.RoomID) bool {
 	return false
 }
 
-// isUserInRoom проверяет, состоит ли указанный пользователь (MXID) в комнате Matrix.
+// isUserInRoom reports whether mxid is currently joined to roomID.
 func isUserInRoom(ctx context.Context, mxid id.UserID, roomID id.RoomID) bool {
 	if mxid == "" || roomID == "" {
 		return false
@@ -988,7 +970,7 @@ func isUserInRoom(ctx context.Context, mxid id.UserID, roomID id.RoomID) bool {
 	if _, ok := ghostRoomMembership.Load(membershipKey); ok {
 		return true
 	}
-	// Если локальный кэш пуст (например, сразу после рестарта моста), проверяем список участников в Synapse
+	// Fall back to Synapse joined members when the local cache is cold (e.g. after restart).
 	members, err := as.BotIntent().JoinedMembers(ctx, roomID)
 	if err == nil && members != nil {
 		for m := range members.Joined {
@@ -1001,13 +983,13 @@ func isUserInRoom(ctx context.Context, mxid id.UserID, roomID id.RoomID) bool {
 	return false
 }
 
-// ensureGhostInRoom: инвайтит ghost в комнату через бота, ghost джойнится
+// ensureGhostInRoom invites the ghost via the bot and joins it to roomID.
 func ensureGhostInRoom(ctx context.Context, ghost *appservice.IntentAPI, roomID id.RoomID) {
 	if ghost == nil || roomID == "" {
 		return
 	}
 
-	// Защита: никогда не приглашать в комнату ghost-пользователя самого пользователя
+	// Never invite the room owner's own MAX ghost into their portal.
 	if isSelfGhostForRoom(ghost.UserID, roomID) {
 		debugLog("[Ghost Guard] Prevented self-ghost %s from being invited to room %s", ghost.UserID, roomID)
 		return
@@ -1018,21 +1000,17 @@ func ensureGhostInRoom(ctx context.Context, ghost *appservice.IntentAPI, roomID 
 		return
 	}
 
-	// Гарантируем, что профиль госта (имя и аватар) настроен ДО вступления в комнату,
-	// чтобы Synapse не спамил событиями смены имени и аватара в чат
+	// Configure ghost profile before joining to avoid profile-change spam in the room timeline.
 	targetID := parseGhostTargetID(ghost.UserID)
 	if targetID != 0 {
 		prepareGhostProfile(ctx, ghost, targetID)
 	}
 
-	// Инвайтим ghost через bot intent
 	_, err := as.BotIntent().InviteUser(ctx, roomID, &mautrix.ReqInviteUser{UserID: ghost.UserID})
 	if err != nil {
-		// Скорее всего уже в комнате
 		debugLog("[Ghost] InviteUser %s to %s: %v", ghost.UserID, roomID, err)
 	}
 
-	// Ghost джойнится
 	if err := ghost.EnsureJoined(ctx, roomID); err != nil {
 		log.Printf("[Ghost] EnsureJoined %s in %s: %v", ghost.UserID, roomID, err)
 	} else {
@@ -1041,8 +1019,8 @@ func ensureGhostInRoom(ctx context.Context, ghost *appservice.IntentAPI, roomID 
 	}
 }
 
-// resolveUnresolvedGhosts находит участников комнат порталов с displayname типа max_<id>
-// и пакетно запрашивает их актуальные имена и профили у сервера MAX.
+// resolveUnresolvedGhosts finds portal members with placeholder max_<id> display names
+// and batch-resolves their profiles from MAX.
 func resolveUnresolvedGhosts(ctx context.Context) {
 	portalRooms := make([]id.RoomID, 0)
 	if globalUserManager != nil {
@@ -1069,7 +1047,6 @@ func resolveUnresolvedGhosts(ctx context.Context) {
 			if strings.HasPrefix(localpart, "max_") {
 				uid := parseMaxInt64(strings.TrimPrefix(localpart, "max_"))
 				if uid > 0 {
-					// Если в комнате имя не установлено или является max_<id>
 					if member.DisplayName == "" || member.DisplayName == localpart || strings.HasPrefix(member.DisplayName, "max_") {
 						unresolvedUIDs[uid] = true
 					}
@@ -1084,7 +1061,7 @@ func resolveUnresolvedGhosts(ctx context.Context) {
 
 	uids := make([]int64, 0, len(unresolvedUIDs))
 	for uid := range unresolvedUIDs {
-		// Сбрасываем кэш, так как реальное состояние комнаты не соответствует кэшу
+		// Invalidate cached name since the room state still shows a placeholder.
 		ghostDisplayNames.Delete(uid)
 
 		var realName, avatarURL string
@@ -1127,8 +1104,7 @@ func resolveUnresolvedGhosts(ctx context.Context) {
 	}
 }
 
-// cleanupSelfGhostsForUser проверяет все комнаты порталов пользователя u
-// и, если ghost-пользователь владельца (getGhostMXID(u.MaxViewerID)) находится в комнате, выводит его оттуда.
+// cleanupSelfGhostsForUser removes the owner's own MAX ghost from any of their portal rooms.
 func cleanupSelfGhostsForUser(ctx context.Context, u *User) {
 	if u == nil || as == nil {
 		return

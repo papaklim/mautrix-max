@@ -14,7 +14,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// handleServerError обрабатывает серверные ошибки (cmd=3).
+// handleServerError handles MAX server error packets (Cmd=3).
 func handleServerError(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var ctrlRoom id.RoomID
 	if u != nil {
@@ -65,7 +65,7 @@ func handleServerError(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// handleOpcodeSMSRequest обрабатывает ответ на запрос SMS-кода (Opcode 17).
+// handleOpcodeSMSRequest handles the SMS code request response (Opcode 17).
 func handleOpcodeSMSRequest(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var ctrlRoom id.RoomID
 	if u != nil {
@@ -77,7 +77,7 @@ func handleOpcodeSMSRequest(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// handleOpcodeSMSVerify обрабатывает ответ на проверку SMS-кода (Opcode 18).
+// handleOpcodeSMSVerify handles the SMS code verification response (Opcode 18).
 func handleOpcodeSMSVerify(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var ctrlRoom id.RoomID
 	if u != nil {
@@ -89,7 +89,7 @@ func handleOpcodeSMSVerify(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// handleOpcodeAuth обрабатывает успешную авторизацию (Opcode 19/224).
+// handleOpcodeAuth handles successful MAX authentication responses (Opcode 19/224).
 func handleOpcodeAuth(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	isAuthOpcode := pkt.Opcode == maxgo.OpcodeAuth || pkt.Opcode == 224
 	isLoginTokenResp := pkt.Opcode == maxgo.OpcodeLoginToken
@@ -103,21 +103,9 @@ func handleOpcodeAuth(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// Дамп ключей верхнего уровня для RE — ищем поле chats/dialogs/contacts
-	log.Printf("[AuthSuccess Opcode=%d keys]: %v", pkt.Opcode, func() []string {
-		keys := make([]string, 0, len(payloadMap))
-		for k := range payloadMap {
-			keys = append(keys, k)
-		}
-		return keys
-	}())
-	// Исследуем поле "chats" — может содержать список диалогов с chatID
-	if chatsVal, ok := payloadMap["chats"]; ok {
-		log.Printf("[AuthSuccess chats] type=%T value=%+v", chatsVal, chatsVal)
-	}
 	pendingContactUIDs := processAuthPayload(ctx, as, u, payloadMap)
 
-	// Разбираем статус присутствия (presence), если он передан в ответе авторизации
+	// Parse initial presence map if included in the auth payload.
 	if presMap, ok := payloadMap["presence"].(map[string]interface{}); ok && len(presMap) > 0 {
 		for uidStr, pData := range presMap {
 			uid, _ := strconv.ParseInt(uidStr, 10, 64)
@@ -208,7 +196,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 		return nil
 	}
 	var pendingContactUIDs []int64
-	// 1. Извлекаем контакты из "contacts"
+	// Extract contacts from payload.
 	if contactsSlice, ok := payload["contacts"].([]interface{}); ok {
 		log.Printf("[AuthPayload] Processing %d contacts from Opcode 19", len(contactsSlice))
 		for _, item := range contactsSlice {
@@ -228,10 +216,8 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 				continue
 			}
 
-			// Имя контакта (единый алгоритм извлечения ФИО/имени)
 			name := extractContactDisplayName(contactMap)
 
-			// Аватарка контакта
 			var avatarURL string
 			for _, key := range []string{"baseRawUrl", "baseUrl", "baseIconUrl", "baseRawIconUrl", "avatarUrl", "iconUrl"} {
 				if u, ok := contactMap[key].(string); ok && u != "" {
@@ -255,7 +241,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 		}
 	}
 
-	// 2. Извлекаем чаты/группы из "chats"
+	// Extract chats and groups from payload.
 	if chatsSlice, ok := payload["chats"].([]interface{}); ok {
 		log.Printf("[AuthPayload] Processing %d chats from Opcode 19", len(chatsSlice))
 		pendingContactUIDs = make([]int64, 0)
@@ -482,7 +468,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 				}
 			}
 
-			// Для личных диалогов (1-on-1, без собственного названия) извлекаем ID собеседника
+			// Resolve peer user ID for untitled 1-on-1 dialogs.
 			if title == "" && !isSaved {
 				var partnerID int64
 				myViewerID := int64(0)
@@ -500,7 +486,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 						}
 					}
 				}
-				// Если participants не переданы, вычисляем partnerID по формуле XOR протокола MAX
+				// Fall back to MAX XOR formula when participants are omitted.
 				if partnerID == 0 && cid > 0 && myViewerID != 0 {
 					partnerID = myViewerID ^ cid
 				}
@@ -511,7 +497,6 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 					}
 					log.Printf("[Auth ChatID→UserID] Mapped 1-on-1 dialog chatID=%d → partner userID=%d", cid, partnerID)
 
-					// Проверяем, известно ли уже имя собеседника в кэше или базе данных
 					contactTitle := ""
 					if cName, ok := contactNames.Load(partnerID); ok && cName.(string) != "" {
 						contactTitle = cName.(string)
@@ -560,7 +545,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 
 		}
 
-		// Автоматически очищаем неиспользуемые кандидаты порталов или покинутые группы/каналы, если пользователь вышел из них в MAX
+		// Prune stale portal entries for groups/channels the user left in MAX.
 		if user != nil {
 			var candidatesToDelete []int64
 			type roomToClean struct {
@@ -584,7 +569,6 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 						candidatesToDelete = append(candidatesToDelete, pChatID)
 					} else if len(chatsSlice) < 40 {
 						cType := user.PortalChatTypes[pChatID]
-						// Очищаем каналы и группы, из которых пользователь вышел в MAX
 						if cType == "GROUP" || cType == "CHANNEL" || cType == "CHAT" || pChatID < 0 {
 							title := user.PortalTitles[pChatID]
 							activeRoomsToClean = append(activeRoomsToClean, roomToClean{

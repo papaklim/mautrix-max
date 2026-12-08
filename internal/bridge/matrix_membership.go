@@ -186,7 +186,7 @@ func handleMatrixMembership(ctx context.Context, evt *event.Event) bool {
 				}
 				return true
 			} else if mem.Membership == event.MembershipLeave || mem.Membership == event.MembershipBan {
-				// Если другой пользователь исключает/банит ghost-пользователя в группе MAX
+				// Propagate kicks/bans of a ghost user in a MAX group chat.
 				if stateKey != "" && stateKey != string(evt.Sender) {
 					targetMaxUID := parseGhostTargetID(id.UserID(stateKey))
 					if targetMaxUID > 0 {
@@ -330,7 +330,7 @@ func handleGhostDirectInvite(ctx context.Context, u *User, targetContactID int64
 		return
 	}
 
-	// 1. Подготавливаем профиль госта ДО входа в комнату (displayName и аватар в Synapse)
+	// Prepare ghost profile before joining the room.
 	prepareGhostProfile(ctx, ghostIntent, targetContactID)
 
 	realName, avatarURL := resolveContactProfile(ctx, targetContactID)
@@ -338,7 +338,7 @@ func handleGhostDirectInvite(ctx context.Context, u *User, targetContactID int64
 		realName = fmt.Sprintf("Пользователь %d", targetContactID)
 	}
 
-	// 2. Регистрируем связку портала в профиле пользователя и Synapse account_data (m.direct)
+	// Register portal mapping and update m.direct account data.
 	u.mu.Lock()
 	u.PortalRooms[dialogID] = roomID
 	u.PortalTitles[dialogID] = realName
@@ -354,11 +354,10 @@ func handleGhostDirectInvite(ctx context.Context, u *User, targetContactID int64
 	_ = u.SaveToDB()
 	ensureDirectRoomMapping(u.MXID, ghostMXID, roomID)
 
-	// 3. Отключаем голосовые и видеозвонки (PL 100 для звонков, PL 50 для пользователя),
-	// скрывая кнопки трубки и камеры в интерфейсе Element
+	// Disable voice/video calls (PL 100 for call events, PL 50 for user) to hide call buttons in Element.
 	disableCallsInRoom(ctx, roomID, u.MXID)
 
-	// 4. Привязываем комнату к персональному Space пользователя
+	// Link the room to the user's personal Space.
 	if u.SpaceRoomID != "" {
 		_, _ = as.BotIntent().SendStateEvent(ctx, u.SpaceRoomID, event.StateSpaceChild, string(roomID), map[string]interface{}{
 			"via":       []string{as.HomeserverDomain},
@@ -370,12 +369,11 @@ func handleGhostDirectInvite(ctx context.Context, u *User, targetContactID int64
 		})
 	}
 
-	// 5. Устанавливаем брендированный аватар комнаты (если включена опция avatar_badge)
 	if AppConfig.Bridge.AvatarBadge && avatarURL != "" {
 		go SetBadgedRoomAvatar(context.Background(), as, dialogID, avatarURL, realName, roomID)
 	}
 
-	// 6. Только теперь гост принимает инвайт (комната уже настроена, звонки отключены, аватарка готова)
+	// Accept the invite only after room settings, call restrictions, and avatar are ready.
 	if err := ghostIntent.EnsureJoined(ctx, roomID); err != nil {
 		log.Printf("[Ghost Direct Join ERROR] Ghost %s failed to join room %s: %v", ghostMXID, roomID, err)
 	} else {
@@ -383,12 +381,9 @@ func handleGhostDirectInvite(ctx context.Context, u *User, targetContactID int64
 		ghostRoomMembership.Store(membershipKey, true)
 	}
 
-	// 7. Активируем чат в клиенте MAX
 	if u.MaxClient != nil && u.MaxClient.IsConnected() {
 		_ = u.MaxClient.FocusChat(dialogID)
 	}
 
-	// ВАЖНО: бот моста НЕ входит в комнату (as.BotIntent().EnsureJoined не вызывается)!
-	// Благодаря этому комната остается чистым личным диалогом 1-на-1 между пользователем и гостом,
-	// а Element корректно отображает имя и статус собеседника без лишних системных сообщений.
+	// Do not join the bridge bot here so the room remains a clean 1-on-1 DM between the user and the ghost.
 }

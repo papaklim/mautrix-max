@@ -144,13 +144,13 @@ func TestClientConnectHandshakeAndAuthReady(t *testing.T) {
 		}
 		defer c.Close()
 
-		// EnsureReady не должен зависать, если клиент открыт для QR/SMS до установки токена.
+		// EnsureReady must not block while the client is open for QR/SMS auth before a token is set.
 		if err := c.EnsureReady(ctx); err != nil {
 			t.Fatalf("EnsureReady before token should return nil, got: %v", err)
 		}
 
 		c.SetAuth("new-token", 888)
-		// После SetAuth до SendAuth EnsureReady также не должен виснуть на незакрытом канале.
+		// EnsureReady must also not block between SetAuth and SendAuth.
 		if err := c.EnsureReady(ctx); err != nil {
 			t.Fatalf("EnsureReady after SetAuth should return nil, got: %v", err)
 		}
@@ -223,7 +223,7 @@ func TestClientConcurrentMediaRPCsCorrelatedBySeq(t *testing.T) {
 			reqMu.Lock()
 			buffered = append(buffered, reqEntry{conn: conn, pkt: pkt})
 			if len(buffered) == 5 {
-				// Отправляем ответы в обратном порядке, проверяя корреляцию исключительно по Seq.
+				// Reply in reverse order to verify strict Seq-based correlation.
 				for i := len(buffered) - 1; i >= 0; i-- {
 					entry := buffered[i]
 					var payload interface{}
@@ -339,7 +339,7 @@ func TestClientWaitForFileReadyBufferedAndLive(t *testing.T) {
 			_ = srv.sendPacket(conn, 1, pkt.Seq, OpcodeInit, map[string]interface{}{"ok": true})
 		case OpcodeLoginToken:
 			_ = srv.sendPacket(conn, 1, pkt.Seq, OpcodeLoginToken, map[string]interface{}{"ok": true})
-			// Ранний push Opcode 136 до вызова WaitForFileReady
+			// Early Opcode 136 push before WaitForFileReady is called.
 			_ = srv.sendPacket(conn, 0, 0, 136, map[string]interface{}{"fileId": NewMaxID(1001)})
 		}
 	}
@@ -353,7 +353,7 @@ func TestClientWaitForFileReadyBufferedAndLive(t *testing.T) {
 	}
 	defer c.Close()
 
-	// Даем readLoop обработать ранний push 136
+	// Wait for readLoop to process the early Opcode 136 push.
 	deadline := time.Now().Add(1 * time.Second)
 	for {
 		c.readyFilesMu.Lock()
@@ -374,7 +374,7 @@ func TestClientWaitForFileReadyBufferedAndLive(t *testing.T) {
 		t.Fatalf("expected buffered WaitForFileReady to return immediately, took %v", elapsed)
 	}
 
-	// Живой push Opcode 136
+	// Live Opcode 136 push.
 	conn := srv.connAt(0)
 	go func() {
 		time.Sleep(25 * time.Millisecond)
@@ -386,7 +386,7 @@ func TestClientWaitForFileReadyBufferedAndLive(t *testing.T) {
 		t.Fatalf("expected live WaitForFileReady to wake up on Opcode 136, took %v", elapsed)
 	}
 
-	// Очистка waiter при отмене контекста
+	// Waiter cleanup on context cancellation.
 	canceledCtx, cancelWait := context.WithCancel(ctx)
 	go func() {
 		time.Sleep(15 * time.Millisecond)
@@ -460,7 +460,6 @@ func TestClientGetMessagesSyncExclusiveAndGetContactsShared(t *testing.T) {
 		t.Fatalf("expected 1 contact, got %d", len(contacts))
 	}
 
-	// Ждем завершения рассылки обработчикам
 	time.Sleep(15 * time.Millisecond)
 
 	seenMu.Lock()
@@ -510,7 +509,7 @@ func TestClientStaleReadLoopDoesNotClobberReconnect(t *testing.T) {
 		t.Fatal("expected IsConnected() true after Reconnect")
 	}
 
-	// Принудительно закрываем старое соединение; старый readLoop не должен сбрасывать новое соединение.
+	// Force-close the old connection; the stale readLoop must not clobber the new connection.
 	_ = firstConn.Close()
 	time.Sleep(50 * time.Millisecond)
 

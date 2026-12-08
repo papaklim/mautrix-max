@@ -54,7 +54,7 @@ type User struct {
 	MXID id.UserID
 	DB   *Database
 
-	// Базовые данные пользователя
+	// Core user identity and session state
 	MaxViewerID   int64
 	Phone         string
 	Token         string
@@ -63,10 +63,9 @@ type User struct {
 	SpaceRoomID   id.RoomID
 	IsAuthed      bool
 
-	// Сетевой клиент MAX для данного пользователя
 	MaxClient *maxgo.Client
 
-	// In-memory кэш порталов пользователя
+	// In-memory portal caches
 	PortalRooms         map[int64]id.RoomID
 	PortalTitles        map[int64]string
 	PortalAvatars       map[int64]string
@@ -81,25 +80,24 @@ type User struct {
 	PortalLastEvent     map[int64]id.EventID
 	PortalLinks         map[int64]string
 
-	// Сопоставления и временные данные
+	// Transient mappings
 	SentCIDs         sync.Map // CID (int64) -> sentMessageInfo
 	ChatToUserID     sync.Map // ChatID (int64) -> UserID (int64)
 	ContactNames     sync.Map // UserID (int64) -> string
 	PendingSMSAuth   *PendingAuthInfo
 
-	// Очередь исходящих сообщений с автоповтором (Outbox)
+	// Outgoing retry queue
 	outboxQueue []OutboxItem
 	outboxMu    sync.Mutex
 
 	ListChatsReplyRoom id.RoomID
 
-	// Персональный индекс списка чатов для команды "чаты"
+	// Per-user indexed chat list for the chats command
 	ChatListIndex   []int64
 	ChatListIndexMu sync.RWMutex
 	disconnectTimer    *time.Timer
 	disconnectNotified bool
 
-	// Запрос на подтверждение удаления чата в MAX
 	PendingDeletion *PendingChatDeletion
 
 	postAuthMu sync.Mutex
@@ -191,8 +189,7 @@ func (u *User) loadPortals() {
 	log.Printf("[User %s] Loaded %d portals from database.", u.MXID, len(portals))
 }
 
-// saveToDBLocked сохраняет состояние пользователя в базу данных.
-// Предполагает, что вызывающий код уже захватил u.mu (Lock или RLock).
+// saveToDBLocked persists user state to the database. Caller must hold u.mu (Lock or RLock).
 func (u *User) saveToDBLocked() error {
 	if u.DB == nil {
 		return nil
@@ -456,8 +453,7 @@ func (u *User) ClearPortals() {
 }
 
 
-// ----------------- Жизненный цикл клиента MAX -----------------
-
+// StartClient opens or reconnects the user's MAX WebSocket client and wires packet handlers.
 func (u *User) StartClient(ctx context.Context) error {
 	u.mu.Lock()
 	if u.MaxClient != nil {
@@ -503,9 +499,8 @@ func (u *User) StartClient(ctx context.Context) error {
 			delay = 30 * time.Second
 		}
 		u.mu.Lock()
-		// Запускаем таймер только если он еще не тикает и уведомление еще не было отправлено.
-		// При повторных кратковременных обрывах не сбрасываем флаг disconnectNotified,
-		// чтобы OnConnect гарантированно отправил уведомление об успешном восстановлении связи.
+		// Start the disconnect notice timer once; keep disconnectNotified set across brief drops
+		// so OnConnect reliably posts a reconnection notice.
 		if !u.disconnectNotified && u.disconnectTimer == nil {
 			u.disconnectTimer = time.AfterFunc(delay, func() {
 				u.mu.Lock()
@@ -544,7 +539,7 @@ func (u *User) StartClient(ctx context.Context) error {
 		go u.RunPostAuthSync(context.Background(), nil)
 	}
 
-	// Регистрация роутера пакетов с контекстом пользователя (асинхронно, чтобы не блокировать readLoop)
+	// Dispatch packets asynchronously so handlers never block readLoop.
 	client.OnPacket(func(pkt *maxgo.Packet) {
 		go func(p *maxgo.Packet) {
 			timeout := 30 * time.Second
@@ -564,7 +559,6 @@ func (u *User) StartClient(ctx context.Context) error {
 		}
 	}()
 
-	// Запуск фонового воркера повторной отправки из очереди
 	go u.startOutboxWorker(ctx)
 
 	return nil
@@ -594,7 +588,7 @@ func (u *User) FlushOutbox(ctx context.Context) {
 	u.mu.RUnlock()
 
 	if client == nil || !client.IsConnected() {
-		// Возвращаем в очередь, если еще не подключились
+		// Re-queue if still disconnected.
 		u.outboxMu.Lock()
 		u.outboxQueue = append(items, u.outboxQueue...)
 		u.outboxMu.Unlock()
@@ -691,7 +685,7 @@ func (u *User) GetControlRoom() id.RoomID {
 	return u.ControlRoomID
 }
 
-// EnsureControlRoom возвращает существующую комнату управления (DM с ботом) либо создает новую.
+// EnsureControlRoom returns the user's existing control DM room or creates a new one.
 func (u *User) EnsureControlRoom(ctx context.Context) id.RoomID {
 	if u == nil {
 		return ""
@@ -812,7 +806,7 @@ func (u *User) Localpart() string {
 	return lp
 }
 
-// RunPostAuthSync сериализованно и без искусственных задержек выполняет пост-авторизационную инициализацию пользователя.
+// RunPostAuthSync runs serialized post-authentication synchronization for the user.
 func (u *User) RunPostAuthSync(ctx context.Context, pendingContactUIDs []int64) {
 	if u == nil {
 		return

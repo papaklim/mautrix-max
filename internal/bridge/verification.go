@@ -193,7 +193,7 @@ func (b *botVerificationCallbacks) ShowSAS(ctx context.Context, txnID id.Verific
 	sasPending[txnID] = macReceivedChan
 	sasPendingMu.Unlock()
 
-	// Проверяем, не был ли MAC уже получен до вызова ShowSAS
+	// Check whether their MAC already arrived before ShowSAS was called.
 	if verifStore != nil {
 		if txn, err := verifStore.GetVerificationTransaction(ctx, txnID); err == nil && txn.ReceivedTheirMAC {
 			log.Printf("[Verification] MAC was already received before ShowSAS, confirming immediately...")
@@ -262,7 +262,7 @@ func calculateMACHKDF(
 			return nil, err
 		}
 	}
-	log.Printf("[MAC DEBUG] keyID=%s info=%q input=%q macKeyPrefix=%x mac=%s", keyID, infoBuf.String(), key, macKey[:6], base64.RawStdEncoding.EncodeToString(sum))
+	debugLog("[Verification MAC] keyID=%s mac=%s", keyID, base64.RawStdEncoding.EncodeToString(sum))
 	return jsonbytes.UnpaddedBytes(sum), nil
 }
 
@@ -285,25 +285,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 		log.Printf("[Verification ERROR] txnID=%s ECDH failed: %v", txn.TransactionID, ecdhErr)
 	}
 
-	// Диагностика: вычисляем ожидаемые значения Element X для проверки совместимости формулы
-	theirDevice, devErr := cryptoHelper.Machine().GetOrFetchDevice(ctx, txn.TheirUserID, txn.TheirDeviceID)
-	theirPubkeys, pkErr := cryptoHelper.Machine().GetCrossSigningPublicKeys(ctx, txn.TheirUserID)
-	if devErr == nil && theirDevice != nil {
-		diagDevMAC, _ := calculateMACHKDF(txn, txn.TheirUserID, txn.TheirDeviceID, botClient.UserID, botClient.DeviceID, "ed25519:"+txn.TheirDeviceID.String(), theirDevice.SigningKey.String())
-		log.Printf("[DIAGNOSTIC] Expected Element X device MAC: %s", base64.RawStdEncoding.EncodeToString(diagDevMAC))
-	}
-	if pkErr == nil && theirPubkeys != nil && theirPubkeys.MasterKey != "" {
-		diagMasterMAC, _ := calculateMACHKDF(txn, txn.TheirUserID, txn.TheirDeviceID, botClient.UserID, botClient.DeviceID, "ed25519:"+theirPubkeys.MasterKey.String(), theirPubkeys.MasterKey.String())
-		log.Printf("[DIAGNOSTIC] Expected Element X master MAC: %s", base64.RawStdEncoding.EncodeToString(diagMasterMAC))
-		if devErr == nil && theirDevice != nil {
-			xKeyIDs := []string{"ed25519:" + txn.TheirDeviceID.String(), "ed25519:" + theirPubkeys.MasterKey.String()}
-			slices.Sort(xKeyIDs)
-			diagKeyIDsMAC, _ := calculateMACHKDF(txn, txn.TheirUserID, txn.TheirDeviceID, botClient.UserID, botClient.DeviceID, "KEY_IDS", strings.Join(xKeyIDs, ","))
-			log.Printf("[DIAGNOSTIC] Expected Element X KEY_IDS MAC: %s", base64.RawStdEncoding.EncodeToString(diagKeyIDsMAC))
-		}
-	}
-
-	// 1. Вычисляем MAC ключа устройства (device key MAC)
+	// Compute device key MAC.
 	myDevice := cryptoHelper.Machine().OwnIdentity()
 	myDeviceKeyID := id.NewKeyID(id.KeyAlgorithmEd25519, myDevice.DeviceID.String())
 
@@ -316,7 +298,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 		myDeviceKeyID: deviceMAC,
 	}
 
-	// 2. Включаем мастер-ключ кросс-подписи бота (Master Key MAC) для подтверждения личности пользователя
+	// Include bot cross-signing master key MAC.
 	crossSigningKeys, err := cryptoHelper.Machine().GetOwnCrossSigningPublicKeys(ctx)
 	if err != nil {
 		log.Printf("[Verification Warning] Failed to get own cross-signing keys: %v", err)
@@ -331,7 +313,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 		log.Printf("[Verification] Included master key %s in MAC event", masterKeyID)
 	}
 
-	// 3. Вычисляем MAC списка идентификаторов ключей KEY_IDS (отсортированный по алфавиту список через запятую)
+	// Compute KEY_IDS MAC over the sorted, comma-separated key ID list.
 	var keyIDs []string
 	for keyID := range keys {
 		keyIDs = append(keyIDs, keyID.String())
@@ -344,7 +326,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 		return fmt.Errorf("failed to calculate KEY_IDS MAC: %w", err)
 	}
 
-	// 4. Отправляем событие m.key.verification.mac в Element X
+	// Send m.key.verification.mac.
 	macContent := &event.VerificationMACEventContent{
 		Keys: keyIDsMAC,
 		MAC:  keys,
@@ -370,7 +352,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 
 	txn.SentOurMAC = true
 
-	// 5. Если мы уже получили их MAC: помечаем их устройство доверенным
+	// If their MAC was already received, mark their device as verified.
 	if txn.ReceivedTheirMAC {
 		theirDevice, err := cryptoHelper.Machine().GetOrFetchDevice(ctx, txn.TheirUserID, txn.TheirDeviceID)
 		if err != nil {
@@ -381,6 +363,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 			return fmt.Errorf("failed to trust device: %w", err)
 		}
 		log.Printf("[Verification SUCCESS] Device %s (%s) marked as id.TrustStateVerified!", txn.TheirUserID, txn.TheirDeviceID)
+		theirPubkeys, _ := cryptoHelper.Machine().GetCrossSigningPublicKeys(ctx, txn.TheirUserID)
 		if theirPubkeys != nil && theirPubkeys.MasterKey != "" {
 			if err := cryptoHelper.Machine().SignUser(ctx, txn.TheirUserID, theirPubkeys.MasterKey); err != nil {
 				log.Printf("[Verification Warning] Failed to sign %s's master key: %v", txn.TheirUserID, err)
@@ -390,7 +373,7 @@ func customConfirmSAS(ctx context.Context, txnID id.VerificationTransactionID) e
 		}
 		txn.VerificationState = verificationhelper.VerificationStateSASMACExchanged
 
-		// Отправляем m.key.verification.done для завершения процесса верификации
+		// Send m.key.verification.done to complete verification.
 		doneContent := &event.VerificationDoneEventContent{}
 		if txn.RoomID != "" {
 			doneContent.SetRelatesTo(&event.RelatesTo{Type: event.RelReference, EventID: id.EventID(txn.TransactionID)})
@@ -452,7 +435,7 @@ func handleInRoomVerificationEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 
-	// 1. Нормализуем тип события для mautrix DefaultSyncer
+	// Normalize event type for mautrix DefaultSyncer.
 	switch evt.Type.Type {
 	case "m.key.verification.ready":
 		evt.Type = event.InRoomVerificationReady
@@ -478,14 +461,14 @@ func handleInRoomVerificationEvent(ctx context.Context, evt *event.Event) {
 	}
 	evt.Content.ParseRaw(evt.Type)
 
-	// Защита: в DM с ботом гарантируем, что поле To заполнено ID бота
+	// Ensure the To field is populated with the bot MXID in DM rooms.
 	if evt.Type == event.EventMessage {
 		if msg := evt.Content.AsMessage(); msg != nil && msg.To == "" && botClient != nil {
 			msg.To = botClient.UserID
 		}
 	}
 
-	// 2. Если у события есть m.relates_to, привязываем алиас для поиска транзакции в хранилище
+	// Register alias from m.relates_to so the store can locate the transaction.
 	if evt.ID != "" && evt.Content.Raw != nil && verifStore != nil {
 		if relatesTo, ok := evt.Content.Raw["m.relates_to"].(map[string]interface{}); ok {
 			if relEventID, ok := relatesTo["event_id"].(string); ok && relEventID != "" {
@@ -497,7 +480,7 @@ func handleInRoomVerificationEvent(ctx context.Context, evt *event.Event) {
 
 	log.Printf("[In-Room Verification] Processing %s from %s in room %s (EventID: %s)", evt.Type.Type, evt.Sender, evt.RoomID, evt.ID)
 
-	// 3. Отправляем событие в синк-процессор бота, на который подписан verifHelper
+	// Dispatch event into the bot syncer subscribed by verifHelper.
 	if botClient != nil && botClient.Syncer != nil {
 		err := botClient.Syncer.ProcessResponse(ctx, &mautrix.RespSync{
 			Rooms: mautrix.RespSyncRooms{
@@ -616,7 +599,7 @@ func finishVerification(ctx context.Context, txnID id.VerificationTransactionID,
 
 	log.Printf("[Verification] Finalizing verification for txn %s (user: %s, room: %s)...", txnID, userID, roomID)
 
-	// Задержка 800мс для гарантированной доставки пакетов завершения верификации в сеть
+	// Wait briefly to ensure verification completion events are flushed.
 	time.Sleep(800 * time.Millisecond)
 
 	bgCtx := context.Background()

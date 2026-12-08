@@ -40,7 +40,7 @@ func getSortedChatEntries(u *User) (groups, direct, bots []chatEntry) {
 		if isSavedMessagesChatIDForUser(u, cid) {
 			title = SavedMessagesTitle
 		} else {
-			// Вычисляем идентификатор собеседника для 1-on-1 диалога
+			// Resolve peer user ID for a 1-on-1 dialog.
 			var partnerID int64
 			if viewerID != 0 && cid > 0 {
 				partnerID = viewerID ^ cid
@@ -139,7 +139,7 @@ func parseChatTargets(u *User, arg string) []int64 {
 		}
 	}
 
-	// 1. Диапазоны вида "1-5" или "1 - 5" (не держим u.mu во избежание рекурсивной блокировки в RebuildChatListIndex)
+	// Ranges like "1-5" or "1 - 5" (do not hold u.mu to avoid recursive locking in RebuildChatListIndex).
 	if strings.Contains(arg, "-") && !strings.HasPrefix(arg, "-") {
 		parts := strings.SplitN(arg, "-", 2)
 		startStr := strings.TrimSpace(parts[0])
@@ -158,7 +158,7 @@ func parseChatTargets(u *User, arg string) []int64 {
 		}
 	}
 
-	// 2. Списки через запятую или пробел (например "1, 3, 5" или "1 3 5")
+	// Comma- or space-separated index lists (e.g. "1, 3, 5").
 	normalized := strings.ReplaceAll(arg, ",", " ")
 	tokens := strings.Fields(normalized)
 	allTokensNumeric := len(tokens) > 0
@@ -184,7 +184,7 @@ func parseChatTargets(u *User, arg string) []int64 {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 
-	// 3. Прямой ChatID (положительный или отрицательный)
+	// Direct numeric ChatID (positive or negative).
 	if cid, err := strconv.ParseInt(arg, 10, 64); err == nil {
 		if _, exists := u.PortalTitles[cid]; exists {
 			addID(cid)
@@ -211,7 +211,7 @@ func parseChatTargets(u *User, arg string) []int64 {
 		}
 	}
 
-	// 5. Поиск по части названия (case-insensitive)
+	// Case-insensitive title substring match.
 	argLower := strings.ToLower(arg)
 	for cid, title := range u.PortalTitles {
 		if strings.ToLower(title) == argLower {
@@ -228,7 +228,7 @@ func parseChatTargets(u *User, arg string) []int64 {
 	return targets
 }
 
-// splitArgsRespectingQuotes делит строку на аргументы с учетом кавычек "..." и '...'
+// splitArgsRespectingQuotes splits s into tokens while preserving single- and double-quoted substrings.
 func splitArgsRespectingQuotes(s string) []string {
 	var args []string
 	var current strings.Builder

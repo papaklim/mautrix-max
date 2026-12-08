@@ -14,7 +14,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// ActivePollItem представляет отслеживаемый активный опрос в чате MAX.
+// ActivePollItem tracks an active MAX poll for periodic vote updates.
 type ActivePollItem struct {
 	ChatID    int64      `json:"ChatID"`
 	MessageID int64      `json:"MessageID"`
@@ -40,7 +40,7 @@ func loadActivePolls() {
 		}
 	}
 
-	// Одноразовый фоллбек миграции из polls.json
+	// One-time migration fallback from legacy polls.json.
 	pPath := getDataFilePath("polls.json")
 	data, err := os.ReadFile(pPath)
 	if err == nil && len(data) > 0 {
@@ -60,7 +60,7 @@ func loadActivePolls() {
 	}
 }
 
-// registerActivePoll добавляет опрос в реестр для автоматического отслеживания обновлений.
+// registerActivePoll adds a poll to the active tracking registry.
 func registerActivePoll(chatID, msgID, pollID, senderID int64, evtID id.EventID) {
 	if chatID == 0 || msgID == 0 || pollID == 0 {
 		return
@@ -83,7 +83,7 @@ func registerActivePoll(chatID, msgID, pollID, senderID int64, evtID id.EventID)
 	log.Printf("[Active Poll Registered] ChatID=%d, MsgID=%d, PollID=%d, SenderID=%d, EventID=%s", chatID, msgID, pollID, senderID, evtID)
 }
 
-// unregisterActivePoll удаляет опрос из реестра (например, при удалении сообщения).
+// unregisterActivePoll removes a poll from the active tracking registry.
 func unregisterActivePoll(msgID int64) {
 	if msgID == 0 {
 		return
@@ -111,7 +111,7 @@ func formatVotesCount(n int64) string {
 	return fmt.Sprintf("%d голосов", n)
 }
 
-// formatCanonicalPollText формирует стандартный текст опроса с разбивкой по голосам и процентам.
+// formatCanonicalPollText renders poll options with vote counts and percentages.
 func formatCanonicalPollText(title string, answers []interface{}, state map[string]interface{}, currentViewerID int64) string {
 	var pollSB strings.Builder
 	if title != "" {
@@ -208,7 +208,7 @@ func formatCanonicalPollText(title string, answers []interface{}, state map[stri
 	return strings.TrimSpace(pollSB.String())
 }
 
-// handleOpcodePollUpdates обрабатывает ответ сервера на запрос обновления опросов (Opcode 306).
+// handleOpcodePollUpdates handles poll update responses (Opcode 306).
 func handleOpcodePollUpdates(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
 	if !ok {
@@ -236,7 +236,6 @@ func handleOpcodePollUpdates(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			continue
 		}
 
-		// Ищем соответствующий опрос в активном реестре
 		var matchedItem *ActivePollItem
 		activePolls.Range(func(key, value interface{}) bool {
 			item := value.(ActivePollItem)
@@ -270,10 +269,9 @@ func handleOpcodePollUpdates(ctx context.Context, u *User, pkt *maxgo.Packet) {
 
 		lastText, hasLastText := lastEditedTexts.Load(matchedItem.MessageID)
 		if hasLastText && lastText == newText {
-			continue // Результаты не изменились — пропускаем
+			continue
 		}
 
-		// Результаты опроса изменились! Обновляем текст в памяти
 		lastEditedTexts.Store(matchedItem.MessageID, newText)
 
 		var targetRooms []id.RoomID
@@ -297,14 +295,14 @@ func handleOpcodePollUpdates(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 			if existingEvtID != "" && pRoomID != "" {
 				editEvtID := sendGhostE2EEEdit(ctx, pRoomID, existingEvtID, newText, ghost, time.Now().UnixMilli())
-				log.Printf(" [Poll Live Update SUCCESS] Updated Matrix message %s (MsgID=%d, PollID=%d) in room %s -> EditEvtID=%s",
+				log.Printf("[Poll Live Update SUCCESS] Updated Matrix message %s (MsgID=%d, PollID=%d) in room %s -> EditEvtID=%s",
 					existingEvtID, matchedItem.MessageID, matchedItem.PollID, pRoomID, editEvtID)
 			}
 		}
 	}
 }
 
-// startPollSyncWorker запускает фоновый поллинг активных опросов (каждые 12 секунд, poll-ttl).
+// startPollSyncWorker polls active MAX polls every 12 seconds for updated vote counts.
 func startPollSyncWorker(ctx context.Context) {
 	loadActivePolls()
 	ticker := time.NewTicker(12 * time.Second)
@@ -316,13 +314,12 @@ func startPollSyncWorker(ctx context.Context) {
 			log.Println("[PollSyncWorker] Stopped.")
 			return
 		case <-ticker.C:
-			// Группируем активные опросы по ChatID
 			pollsByChat := make(map[int64][]maxgo.PollQueryItem)
 			now := time.Now()
 
 			activePolls.Range(func(key, value interface{}) bool {
 				item := value.(ActivePollItem)
-				// Исключаем опросы старше 30 дней без обновлений
+				// Skip polls older than 30 days without updates.
 				if now.Sub(item.LastSeen) > 30*24*time.Hour {
 					activePolls.Delete(key)
 					return true
@@ -349,7 +346,7 @@ func startPollSyncWorker(ctx context.Context) {
 				}
 				if chatClient != nil {
 					_ = chatClient.GetPollUpdates(chatID, pollItems)
-					time.Sleep(100 * time.Millisecond) // микропауза между чатами
+					time.Sleep(100 * time.Millisecond)
 				}
 			}
 		}

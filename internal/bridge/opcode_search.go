@@ -59,7 +59,7 @@ func clearUserPendingSearch(u *User) {
 	pendingSearchMu.Unlock()
 }
 
-// handleOpcodeSearchResult обрабатывает ответ на поиск по телефону (Opcode 46).
+// handleOpcodeSearchResult handles phone number lookup responses (Opcode 46).
 func handleOpcodeSearchResult(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var replyRoom id.RoomID
 	if u != nil && u.MXID != "" {
@@ -86,7 +86,6 @@ func handleOpcodeSearchResult(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// Ищем контакт в ответе
 	var contactID int64
 	var contactName string
 	var avatarURL string
@@ -148,7 +147,7 @@ func handleOpcodeSearchResult(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		contactName = fmt.Sprintf("Пользователь %d", contactID)
 	}
 
-	// Сохраняем во временное ожидание подтверждения
+	// Store pending confirmation state for dialog creation.
 	pending := &PendingSearchResult{
 		ContactID:   contactID,
 		ContactName: contactName,
@@ -158,7 +157,6 @@ func handleOpcodeSearchResult(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 	setUserPendingSearch(u, pending)
 
-	// Кэшируем имя и аватар
 	contactNames.Store(contactID, contactName)
 	if avatarURL != "" {
 		ghostAvatars.Store(contactID, avatarURL)

@@ -24,8 +24,7 @@ import (
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
 )
 
-// convertToJPEG приводит все входящие из Matrix изображения (PNG, WebP, GIF, JPEG с EXIF от камер смартфона)
-// к очищенному от EXIF-метаданных JPEG стандарту с максимальным размером 1920px по любой оси.
+// convertToJPEG normalizes outgoing Matrix images (PNG, WebP, GIF, JPEG) to EXIF-free JPEG capped at 1920px.
 func convertToJPEG(data []byte) ([]byte, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -47,7 +46,7 @@ func convertToJPEG(data []byte) ([]byte, error) {
 		}
 	}
 
-	// Всегда создаем чистый RGBA с белым фоном для корректной обработки прозрачных PNG/WebP
+	// Composite onto an opaque white RGBA canvas so transparent PNG/WebP images encode cleanly.
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
 	draw.Draw(dst, dst.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
 	draw.BiLinear.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
@@ -63,7 +62,7 @@ func isGIF(data []byte) bool {
 	return len(data) >= 3 && string(data[:3]) == "GIF"
 }
 
-// convertGIFToMP4 конвертирует GIF-анимацию в MP4 видео через ffmpeg.
+// convertGIFToMP4 transcodes an animated GIF into an MP4 video using ffmpeg.
 func convertGIFToMP4(gifData []byte) ([]byte, error) {
 	tmpGIF, err := os.CreateTemp("", "bridge-gif-*.gif")
 	if err != nil {
@@ -205,7 +204,7 @@ func handleOutgoingMatrixImage(ctx context.Context, user *User, evt *event.Event
 			}
 		}
 
-		log.Printf("[DEBUG-DIAG 1/6] Received Matrix Image EventID=%s RoomID=%s MediaURI=%s FileName=%s Encrypted=%v ReplyTo=%d", eventID, rID, mediaURI, fName, enc != nil, replyToMaxMsgID)
+		debugLog("[Matrix -> MAX Image] EventID=%s RoomID=%s MediaURI=%s FileName=%s Encrypted=%v ReplyTo=%d", eventID, rID, mediaURI, fName, enc != nil, replyToMaxMsgID)
 		var client *maxgo.Client
 		if targetUser != nil && targetUser.MaxClient != nil && targetUser.MaxClient.IsConnected() {
 			client = targetUser.MaxClient

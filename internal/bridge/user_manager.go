@@ -49,12 +49,10 @@ func (um *UserManager) GetUserByMXID(mxid id.UserID, createIfMissing bool) *User
 	um.mu.Lock()
 	defer um.mu.Unlock()
 
-	// Двойная проверка под локом
 	if u, ok := um.users[mxid]; ok {
 		return u
 	}
 
-	// Поиск в базе данных
 	if um.db != nil {
 		dbUser, err := um.db.GetUser(mxid)
 		if err != nil {
@@ -71,7 +69,6 @@ func (um *UserManager) GetUserByMXID(mxid id.UserID, createIfMissing bool) *User
 		return nil
 	}
 
-	// Создаем нового пользователя
 	dbUser := &DBUser{
 		MXID:     mxid,
 		DeviceID: "",
@@ -206,7 +203,7 @@ func GetPrimaryClient() *maxgo.Client {
 	return nil
 }
 
-// getAnyOnlineClient возвращает клиент любого авторизованного и подключенного пользователя
+// getAnyOnlineClient returns any authenticated and connected MAX client.
 func getAnyOnlineClient() *maxgo.Client {
 	if globalUserManager != nil {
 		for _, u := range globalUserManager.GetAllUsers() {

@@ -425,7 +425,7 @@ func handleAdminCommands(c *commandContext) bool {
 			roomsToClean[spaceRoom] = true
 		}
 
-		// Защита: не трогаем комнаты управления и спейсы других пользователей
+		// Guard: never touch control rooms or personal spaces belonging to other users.
 		if globalUserManager != nil {
 			for _, otherU := range globalUserManager.GetAllUsers() {
 				if otherU != nil && otherU.MXID != userMXID {

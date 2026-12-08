@@ -46,19 +46,18 @@ func GetUserPermission(mxid id.UserID) PermissionLevel {
 		return PermissionDeny
 	}
 
-	// 1. Проверяем точное совпадение по UserID (например, @admin:example.com)
+	// Exact UserID match (e.g. @admin:example.com).
 	if AppConfig.Bridge.Permissions != nil {
 		if permStr, ok := AppConfig.Bridge.Permissions[string(mxid)]; ok {
 			return ParsePermissionLevel(permStr)
 		}
 	}
 
-	// 2. Если это админ из конфига
 	if adminMXID := GetAdminMXID(); adminMXID != "" && mxid == id.UserID(adminMXID) {
 		return PermissionAdmin
 	}
 
-	// 3. Проверяем совпадение по домену сервера (например, example.com)
+	// Server domain match (e.g. example.com).
 	parts := strings.SplitN(string(mxid), ":", 2)
 	if len(parts) == 2 {
 		serverDomain := parts[1]
@@ -67,7 +66,7 @@ func GetUserPermission(mxid id.UserID) PermissionLevel {
 				return ParsePermissionLevel(permStr)
 			}
 		}
-		// Если домен совпадает с доменом нашего homeserver, по умолчанию разрешаем доступ (user)
+		// Default to user permission for accounts on the bridge's own homeserver domain.
 		if serverDomain == AppConfig.Homeserver.Domain || (as != nil && serverDomain == as.HomeserverDomain) {
 			if AppConfig.Bridge.Permissions == nil || AppConfig.Bridge.Permissions["*"] != "deny" {
 				return PermissionUser
@@ -75,7 +74,7 @@ func GetUserPermission(mxid id.UserID) PermissionLevel {
 		}
 	}
 
-	// 4. Проверяем wildcard "*"
+	// Wildcard "*" fallback.
 	if AppConfig.Bridge.Permissions != nil {
 		if permStr, ok := AppConfig.Bridge.Permissions["*"]; ok {
 			return ParsePermissionLevel(permStr)

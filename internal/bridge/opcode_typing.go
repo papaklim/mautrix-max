@@ -8,8 +8,7 @@ import (
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
 )
 
-// handleOpcodeTyping обрабатывает уведомления о наборе текста из MAX (Opcode 65 / Opcode 129 — NOTIF_TYPING).
-// Когда собеседник набирает текст в MAX, ghost-пользователь показывает «печатает...» в Matrix.
+// handleOpcodeTyping bridges MAX typing indicators (Opcodes 65 / 129) to Matrix via the ghost user.
 func handleOpcodeTyping(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil {
 		return
@@ -54,7 +53,7 @@ func handleOpcodeTyping(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// 1. Попробуем найти реальный userID собеседника по chatID через u.ChatToUserID / XOR / chatToUserID (для 1-on-1 диалогов)
+	// Resolve peer userID for 1-on-1 dialogs via u.ChatToUserID, XOR, or global chatToUserID.
 	var targetUID int64
 	if u != nil {
 		if mappedUID, ok := u.ChatToUserID.Load(chatID); ok {
@@ -98,9 +97,7 @@ func handleOpcodeTyping(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		ghostMXID = getGhostMXID(targetUID)
 	}
 
-	// Отправляем typing только если ghost уже состоит в комнате Matrix.
-	// Не инвайтим ghost'а в комнату ради одного лишь события набора текста
-	// и не регистрируем/не опрашиваем профиль для тех, кто не в комнате.
+	// Only send typing if the ghost is already in the room; never invite or register a ghost solely for typing.
 	if !isUserInRoom(ctx, ghostMXID, roomID) {
 		return
 	}

@@ -8,7 +8,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// handleOpcodeReadReceipt обрабатывает уведомления о прочтении из MAX (Opcode 130).
+// handleOpcodeReadReceipt handles read receipt notifications from MAX (Opcode 130).
 func handleOpcodeReadReceipt(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
 	if !ok {
@@ -19,8 +19,8 @@ func handleOpcodeReadReceipt(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	userID := parseMaxInt64(payloadMap["userId"])
 	setAsUnread, _ := payloadMap["setAsUnread"].(bool)
 
-	log.Printf("[Opcode 130 DEBUG] chatId type=%T, userId type=%T", payloadMap["chatId"], payloadMap["userId"])
-	log.Printf("[Opcode 130 DEBUG] parsed chatID=%d, userID=%d, setAsUnread=%v", chatID, userID, setAsUnread)
+	debugLog("[Opcode 130] chatId type=%T, userId type=%T, parsed chatID=%d, userID=%d, setAsUnread=%v",
+		payloadMap["chatId"], payloadMap["userId"], chatID, userID, setAsUnread)
 
 	if chatID != 0 && userID != 0 && !setAsUnread {
 		var roomID id.RoomID
@@ -44,9 +44,7 @@ func handleOpcodeReadReceipt(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 
 		if myViewerID != 0 && userID == myViewerID {
-			// Это отметка о прочтении самим пользователем (например, в официальном клиенте MAX).
-			// Пользователь уже в комнате под своим основным аккаунтом (u.MXID).
-			// Ни в коем случае не создаем и не приглашаем ghost-пользователя самого себя!
+			// Read receipt from the owner's own MAX client: update read state under u.MXID and never invite a self-ghost.
 			if u != nil && u.MXID != "" && roomID != "" && lastEventID != "" {
 				userIntent := as.Intent(u.MXID)
 				_ = userIntent.MarkRead(ctx, roomID, lastEventID)

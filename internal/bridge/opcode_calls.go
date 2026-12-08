@@ -9,7 +9,7 @@ import (
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
 )
 
-// handleOpcodeIncomingCall обрабатывает push-уведомление о входящем звонке (Opcode 137 NOTIF_INCOMING_CALL).
+// handleOpcodeIncomingCall handles incoming call push notifications (Opcode 137).
 func handleOpcodeIncomingCall(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil {
 		return
@@ -19,7 +19,6 @@ func handleOpcodeIncomingCall(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// Проверяем возможное вложенное поле "call"
 	sourceMap := payloadMap
 	if nestedCall, ok := payloadMap["call"].(map[string]interface{}); ok {
 		sourceMap = nestedCall
@@ -52,13 +51,12 @@ func handleOpcodeIncomingCall(ctx context.Context, u *User, pkt *maxgo.Packet) {
 
 	myViewerID := u.MaxViewerID
 
-	// Если это наш собственный исходящий звонок с другого клиента
+	// Ignore our own outgoing calls started from another client.
 	if myViewerID != 0 && callerID == myViewerID {
 		log.Printf("[Call Notice] Ignored outgoing call event from self (viewerID=%d)", myViewerID)
 		return
 	}
 
-	// Определяем диалог или группу
 	targetChatID := chatID
 	if targetChatID == 0 && myViewerID != 0 && callerID != 0 {
 		targetChatID = myViewerID ^ callerID
@@ -72,7 +70,6 @@ func handleOpcodeIncomingCall(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		roomID = u.GetPortalRoom(chatID)
 	}
 
-	// Имя звонящего
 	callerName := ""
 	if callerID != 0 {
 		callerName, _ = resolveContactProfileForUser(ctx, u, callerID)
@@ -116,7 +113,7 @@ func handleOpcodeIncomingCall(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if roomID != "" {
 		sendEncryptedNotice(ctx, roomID, noticeHTML)
 	} else {
-		// Если комната диалога еще не создана, шлем уведомление в комнату управления пользователя
+		// Fall back to the user's control room if no portal room exists yet.
 		if u != nil && u.GetControlRoom() != "" {
 			sendEncryptedNotice(ctx, u.GetControlRoom(), noticeHTML)
 		}

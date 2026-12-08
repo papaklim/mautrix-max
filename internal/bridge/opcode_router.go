@@ -64,7 +64,7 @@ func extractPacketChatID(pkt *maxgo.Packet) int64 {
 	return 0
 }
 
-// RouteUserPacket маршрутизирует входящий пакет от конкретного пользовательского WebSocket-соединения.
+// RouteUserPacket routes an incoming packet from a user's MAX WebSocket connection.
 func RouteUserPacket(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -85,10 +85,9 @@ func RouteUserPacket(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// dispatchOpcode маршрутизирует пакет к нужному обработчику.
+// dispatchOpcode dispatches a decoded packet to the corresponding opcode handler.
 func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	switch {
-	// === Аутентификация ===
 	case pkt.Opcode == maxgo.OpcodeRequestSMS:
 		handleOpcodeSMSRequest(ctx, u, pkt)
 	case pkt.Opcode == maxgo.OpcodeVerifySMS:
@@ -96,11 +95,9 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	case pkt.Opcode == maxgo.OpcodeAuth || pkt.Opcode == 224 || pkt.Opcode == maxgo.OpcodeLoginToken:
 		handleOpcodeAuth(ctx, u, pkt)
 
-	// === История и backfill ===
 	case pkt.Opcode == maxgo.OpcodeGetMessages || pkt.Opcode == 33 || pkt.Opcode == 49:
 		handleOpcodeHistory(ctx, u, pkt)
 
-	// === Ответ на отправку сообщения ===
 	case pkt.Opcode == maxgo.OpcodeSendMessage || pkt.Opcode == 64:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -108,7 +105,6 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeSendResponse(ctx, u, pkt)
 
-	// === Входящие сообщения ===
 	case pkt.Opcode == maxgo.OpcodeRecvMessage || pkt.Opcode == 128:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -116,13 +112,11 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeMessage(ctx, u, pkt)
 
-	// === Typing (набор текста) ===
 	case pkt.Opcode == 65 || pkt.Opcode == 129:
 		if pkt.Cmd == 0 {
 			handleOpcodeTyping(ctx, u, pkt)
 		}
 
-	// === Read receipts ===
 	case pkt.Opcode == 130:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -130,7 +124,6 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeReadReceipt(ctx, u, pkt)
 
-	// === Реакции ===
 	case pkt.Opcode == 155 || pkt.Opcode == 156 || pkt.Opcode == 178:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -138,23 +131,18 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeReaction(ctx, u, pkt)
 
-	// === Ответ на поиск по телефону ===
 	case pkt.Opcode == 46:
 		handleOpcodeSearchResult(ctx, u, pkt)
 
-	// === Контакты (Opcode 32) ===
 	case pkt.Opcode == maxgo.OpcodeGetChats || pkt.Opcode == 32:
 		handleOpcodeContacts(ctx, u, pkt)
 
-	// === Присутствие и онлайн (Opcode 132) ===
 	case pkt.Opcode == 132:
 		handleOpcodePresence(ctx, u, pkt)
 
-	// === Обновление профиля контакта (Opcode 131) ===
 	case pkt.Opcode == maxgo.OpcodeNotifContactUpdate:
 		handleOpcodeContactUpdate(ctx, u, pkt)
 
-	// === Обновление группового чата (Opcode 135) ===
 	case pkt.Opcode == maxgo.OpcodeNotifChatUpdate:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -162,11 +150,9 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeChatUpdate(ctx, u, pkt)
 
-	// === Опросы (Opcode 306) ===
 	case pkt.Opcode == maxgo.OpcodeGetPollUpdates || pkt.Opcode == 306:
 		handleOpcodePollUpdates(ctx, u, pkt)
 
-	// === Удаление чата или выход из группы (Opcode 52 / 58) ===
 	case pkt.Opcode == 52 || pkt.Opcode == 58:
 		if cid := extractPacketChatID(pkt); cid != 0 {
 			unlock := lockUserChat(u, cid)
@@ -174,7 +160,6 @@ func dispatchOpcode(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		handleOpcodeChatDeleteOrLeave(ctx, u, pkt)
 
-	// === Входящие звонки (Opcode 137 NOTIF_INCOMING_CALL) ===
 	case pkt.Opcode == maxgo.OpcodeNotifIncomingCall || pkt.Opcode == 137:
 		handleOpcodeIncomingCall(ctx, u, pkt)
 	}

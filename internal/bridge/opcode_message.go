@@ -44,7 +44,7 @@ type rawButton struct {
 
 var buttonMsgUpdated = cache.NewTTLCache[int64, bool](10000, 24*time.Hour)
 
-// handleOpcodeMessage обрабатывает входящие сообщения из MAX (Opcode 128 / OpcodeRecvMessage).
+// handleOpcodeMessage handles incoming MAX messages (Opcode 128).
 func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u == nil {
 		log.Printf("[handleOpcodeMessage] Packet received without user context, ignoring")
@@ -56,7 +56,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 	chatID := parseMaxInt64(payloadMap["chatId"])
 
-	// Если сервер MAX передал объект chat (создание новой группы или обновление метаданных)
+	// Process attached chat object if present (new group or updated metadata).
 	if chatMap, ok := payloadMap["chat"].(map[string]interface{}); ok && chatMap != nil {
 		cID := processChatUpdate(ctx, u, chatMap)
 		if chatID == 0 || (cID < 0 && chatID > 0) {
@@ -650,9 +650,8 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			fwdAuthor := ""
 			isFromChannel := false
 
-			// 1. Приоритет: реальный автор пересланного сообщения (пользователь).
-			// forwardSenderID — это UserID (не ChatID), поэтому используем resolveContactProfile напрямую,
-			// минуя getContactTitleForUser (который делает XOR с MaxViewerID, ожидая ChatID).
+			// forwardSenderID is a UserID (not a ChatID), so call resolveContactProfile directly
+			// instead of getContactTitleForUser (which XORs ChatID with MaxViewerID).
 			if forwardSenderID > 0 {
 				author, _ := resolveContactProfileForUser(ctx, u, forwardSenderID)
 				if author != "" && !strings.HasPrefix(author, "Пользователь ") {
@@ -660,7 +659,6 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				}
 			}
 
-			// 2. Если имя автора не найдено по forwardSenderID, проверяем название канала/группы
 			if fwdAuthor == "" {
 				if forwardChatTitle != "" && !strings.HasPrefix(forwardChatTitle, "Чат ") && !strings.HasPrefix(forwardChatTitle, "Пользователь ") {
 					fwdAuthor = forwardChatTitle
@@ -674,12 +672,10 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				}
 			}
 
-			// 3. Если до сих пор пусто, но есть forwardSenderID — берем "Пользователь <ID>"
 			if fwdAuthor == "" && forwardSenderID > 0 {
 				fwdAuthor = fmt.Sprintf("Пользователь %d", forwardSenderID)
 			}
 
-			// 4. Финальный fallback
 			if fwdAuthor == "" {
 				if forwardChatTitle != "" {
 					fwdAuthor = forwardChatTitle
@@ -725,7 +721,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 
 	isSentByUs := func() bool {
-		// 1. Сообщение от другого пользователя MAX никогда не является "отправленным нами из Matrix"
+		// Messages from another MAX user were never sent by us from Matrix.
 		if senderID != 0 && myViewerID != 0 && senderID != myViewerID {
 			return false
 		}
@@ -742,7 +738,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				return true
 			}
 		}
-		// 2. Проверяем наличие сообщения строго в ЭТОЙ комнате Matrix (а не глобально на сервере)
+		// Check whether the message already exists in this specific Matrix room.
 		if existingRoomID != "" && msgID != 0 && getEventIDForMaxMsgID(msgID, existingRoomID) != "" {
 			return true
 		}
@@ -768,7 +764,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				u.ChatToUserID.Store(chatID, senderID)
 			}
 			if _, hasTitle := getKnownContactTitleForUser(u, chatID); !hasTitle {
-				// Синхронно резолвим имя собеседника с таймаутом перед созданием комнаты и отправкой инвайта
+				// Synchronously resolve the peer's display name before creating the room and sending an invite.
 				_, _ = resolveContactProfileForUser(ctx, u, senderID)
 			}
 		}
@@ -803,13 +799,12 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 		isChannel := (cType == "CHANNEL" || cType == "BROADCAST")
 
-		// Если это Избранное — гарантируем наличие комнаты
+		// Always ensure a room exists for Saved Messages.
 		if isSavedMessagesChatIDForUser(u, chatID) && existingRoomID == "" {
 			existingRoomID = getOrCreatePortalRoom(ctx, as, u, chatID, title, cType, "")
 			isIgnored = false
 		}
 
-		// Если чат был явно проигнорирован/покинут пользователем:
 		if isIgnored {
 			if u != nil {
 				u.mu.Lock()
@@ -835,21 +830,17 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			return
 		}
 
-		// Если комната существует — используем её. Если это новый входящий чат или инвайт — создаем комнату и отправляем инвайт:
+		// Reuse existing portal room or auto-create one for new incoming dialogs/groups (unless ignored).
+		// Public channels obey the CreateChannels setting.
 		pRoomID := existingRoomID
 		if pRoomID == "" {
-			// Для живых входящих событий (сообщений и инвайтов) диалоги и группы создаются автоматически,
-			// если комната ранее не была явно покинута пользователем (isIgnored == false).
-			// Для публичных каналов учитывается настройка CreateChannels, чтобы не спамить новостными лентами.
 			shouldAutoCreate := true
 			if cType == "CHANNEL" && !AppConfig.Sync.CreateChannels {
 				shouldAutoCreate = false
 			}
-			// Если это явное сервисное событие создания/инвайта (CONTROL new/add) — создаем всегда
 			if isControlNew {
 				shouldAutoCreate = true
 			}
-			// Для Избранного комната создается всегда
 			if isSavedMessagesChatIDForUser(u, chatID) {
 				shouldAutoCreate = true
 			}
@@ -909,7 +900,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				if ctrlRoom != "" {
 					sendEncryptedNotice(ctx, ctrlRoom, fmt.Sprintf("Новое входящее сообщение в чате <b>«%s»</b>.<br/>Создана комната для диалога.", title))
 				}
-				// Подгружаем последние 10 сообщений диалога
+				// Backfill recent messages for the newly created dialog.
 				if u != nil {
 					go func(targetUser *User, cID int64) {
 						bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -935,7 +926,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 				}
 
 				if !shouldUpdate {
-					// Сообщение уже существует в Matrix и не редактировалось — это эхо/дубликат
+					// Message already bridged and unmodified (echo/duplicate).
 					if len(embeddedReactions) > 0 && pRoomID != "" && !isChannel {
 						for _, item := range embeddedReactions {
 							var rxnIntent *appservice.IntentAPI
@@ -971,7 +962,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			roomMsgKey := fmt.Sprintf("%s_%d", pRoomID, msgID)
 			if !isEdited {
 				if _, loaded := processedMsgIDs.LoadOrStore(roomMsgKey, true); loaded {
-					return // Уже обработано в этой комнате
+					return
 				}
 			} else {
 				processedMsgIDs.Store(roomMsgKey, true)
@@ -1035,7 +1026,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 
 			if isChannel && len(parsedAttaches) > 1 {
-				// В каналах берем 1 обложку, а ссылку на оригинальный пост добавляем в конец подписи для Element X
+				// For channels, send a single cover image and append the original post link to the caption.
 				linkURL := ""
 				if chatID != 0 && msgID != 0 {
 					linkURL = fmt.Sprintf("https://web.max.ru/%d/%d", chatID, msgID)
@@ -1057,8 +1048,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 
 			if !isEdited && !isChannel && len(parsedAttaches) > 1 {
-				// В личных диалогах и обычных группах отправляем все вложения последовательно.
-				// Подпись (text) и цитату ответа прикрепляем строго к ПОСЛЕДНЕМУ вложению альбома!
+				// In DMs and groups, send album items sequentially and attach caption/reply to the last item.
 				for i, att := range parsedAttaches {
 					itemText := ""
 					itemReplyMsgID := int64(0)
@@ -1176,7 +1166,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// deliverMessageToMatrix отправляет распарсенное сообщение в Matrix через указанный intent.
+// deliverMessageToMatrix sends a parsed MAX message to Matrix via senderIntent.
 func deliverMessageToMatrix(ctx context.Context, pRoomID id.RoomID, chatID, senderID, msgID, recvCID int64,
 	text, imageURL string, imgWidth, imgHeight int, isStickerMsg bool,
 	fileID int64, fileName string, fileSize int, fileItemType, fileToken, fileThumbURL string,
@@ -1199,8 +1189,7 @@ func deliverMessageToMatrix(ctx context.Context, pRoomID id.RoomID, chatID, send
 	}
 
 	if fileID != 0 || fileURL != "" {
-		// Если это файл или видеозапись — отправляем через конвейер скачивания handleIncomingMAXFile!
-		// Если есть обложка imageURL, но fileThumbURL пуст, используем её в качестве постера для плеера
+		// Reuse imageURL as video poster thumbnail when fileThumbURL is empty.
 		if fileThumbURL == "" && imageURL != "" {
 			fileThumbURL = imageURL
 			if fileVWidth == 0 {
@@ -1224,7 +1213,7 @@ func deliverMessageToMatrix(ctx context.Context, pRoomID id.RoomID, chatID, send
 	return evtID
 }
 
-// sendNewOrReplyMessage отправляет новое сообщение или ответ (reply).
+// sendNewOrReplyMessage sends a standalone message or a reply event.
 func sendNewOrReplyMessage(ctx context.Context, pRoomID id.RoomID, msgID int64,
 	text string, replyToMaxMsgID int64, replyToText string, replyToSenderID int64,
 	msgTime int64, intent *appservice.IntentAPI) id.EventID {
@@ -1261,11 +1250,9 @@ func sendNewOrReplyMessage(ctx context.Context, pRoomID id.RoomID, msgID int64,
 	}
 }
 
-// handleIncomingMessageDeletion обрабатывает удаление сообщения из MAX.
-// Если AppConfig.Bridge.PreserveDeletedMessages == true:
-// - для текста: редактирует сообщение с зачеркиванием и пометкой (удалено автором в MAX)
-// - для медиа: оставляет медиафайл и отправляет реплай с уведомлением об удалении
-// Если опция выключена — выполняет стандартный RedactEvent.
+// handleIncomingMessageDeletion handles message deletions from MAX.
+// When PreserveDeletedMessages is enabled, text messages are edited with strikethrough and media
+// attachments receive a deletion reply notice; otherwise RedactEvent is called.
 func handleIncomingMessageDeletion(ctx context.Context, u *User, chatID, senderID, msgID, recvCID int64, text string, hasMedia bool, updateTime int64) {
 	log.Printf("[MAX -> Matrix] Message msgID=%d (CID=%d) was REMOVED in MAX ChatID=%d (hasMedia=%t, textLen=%d)", msgID, recvCID, chatID, hasMedia, len(text))
 	unregisterActivePoll(msgID)
@@ -1323,7 +1310,7 @@ func handleIncomingMessageDeletion(ctx context.Context, u *User, chatID, senderI
 				editTS = time.Now().UnixMilli()
 			}
 			if hasMedia {
-				// Медиафайл оставляем нетронутым в истории комнаты, а к нему отправляем системный реплай
+				// Keep the media attachment intact and post a deletion notice reply.
 				noticeText := "<i>(удалено автором в MAX)</i>"
 				senderName := ""
 				if senderID != 0 {
@@ -1337,7 +1324,7 @@ func handleIncomingMessageDeletion(ctx context.Context, u *User, chatID, senderI
 					return
 				}
 			} else {
-				// Текстовое сообщение зачеркиваем с пометкой об удалении
+				// Strike through the original text and append a deletion note.
 				var editedHTML string
 				cleanText := strings.TrimSpace(text)
 				if cleanText != "" {
@@ -1357,13 +1344,13 @@ func handleIncomingMessageDeletion(ctx context.Context, u *User, chatID, senderI
 			}
 		}
 
-		// Если сохранение выключено или edit/reply не сработал - вызываем стандартный RedactEvent
+		// Fall back to standard RedactEvent when preservation is disabled or edit/reply fails.
 		_, err := senderIntent.RedactEvent(ctx, pRoomID, evtID)
 		if err != nil {
 			log.Printf("[MAX -> Matrix Redact ERROR] Failed to redact event %s in room %s: %v", evtID, pRoomID, err)
 			_, _ = as.BotIntent().RedactEvent(ctx, pRoomID, evtID)
 		} else {
-			log.Printf(" [MAX -> Matrix Redact SUCCESS] Redacted event %s (maxMsgID=%d) in room %s via %s", evtID, msgID, pRoomID, senderIntent.UserID)
+			log.Printf("[MAX -> Matrix Redact SUCCESS] Redacted event %s (maxMsgID=%d) in room %s via %s", evtID, msgID, pRoomID, senderIntent.UserID)
 		}
 	} else {
 		log.Printf("[MAX -> Matrix Redact SKIP] Could not find Matrix eventID or roomID for REMOVED msgID=%d (evtID=%s, roomID=%s)", msgID, evtID, pRoomID)

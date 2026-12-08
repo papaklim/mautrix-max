@@ -7,8 +7,6 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// ----------------- Contact Profile Methods -----------------
-
 func (d *Database) SaveContact(userID int64, name, avatarURL string) error {
 	return d.SaveContactFull(userID, name, avatarURL, "")
 }
@@ -205,8 +203,6 @@ func (d *Database) GetContactPresence(userID int64) (status int64, seen time.Tim
 	}
 	return status, seen, updatedAt, nil
 }
-
-// ----------------- Active Polls Methods -----------------
 
 func (d *Database) SaveActivePoll(item ActivePollItem) error {
 	d.mu.Lock()

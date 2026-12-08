@@ -16,7 +16,7 @@ import (
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
 )
 
-// handlePortalBackfill обрабатывает команду backfill прямо внутри портальной комнаты
+// handlePortalBackfill handles the in-portal history backfill command.
 func handlePortalBackfill(ctx context.Context, user *User, evt *event.Event, body string, targetChatID int64) {
 	if !HasPermission(evt.Sender, PermissionUser) {
 		log.Printf("[Permissions] Ignored unauthorized backfill attempt from %s", evt.Sender)
@@ -74,7 +74,7 @@ func handlePortalBackfill(ctx context.Context, user *User, evt *event.Event, bod
 	}
 }
 
-// handlePortalInviteLink обрабатывает команду получения ссылки на чат (!ссылка) внутри портальной комнаты.
+// handlePortalInviteLink handles the in-portal invite link command.
 func handlePortalInviteLink(ctx context.Context, user *User, evt *event.Event, targetChatID int64) {
 	if !HasPermission(evt.Sender, PermissionUser) {
 		log.Printf("[Permissions] Ignored unauthorized invite link attempt from %s", evt.Sender)
@@ -135,7 +135,7 @@ func handlePortalInviteLink(ctx context.Context, user *User, evt *event.Event, t
 	sendEncryptedNotice(ctx, evt.RoomID, fmt.Sprintf("Ссылка-приглашение в чат <b>«%s»</b>:<br/><code>%s</code>", html.EscapeString(title), html.EscapeString(link)))
 }
 
-// handleJoinChatLink обрабатывает присоединение к чату по ссылке (Opcode 89 / 57)
+// handleJoinChatLink resolves and joins a MAX chat or channel by invite link (Opcodes 89 / 57).
 func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkArg string) {
 	linkArg = strings.TrimSpace(linkArg)
 	if linkArg == "" {
@@ -143,7 +143,6 @@ func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkA
 		return
 	}
 
-	// Извлекаем URL или токен если передан в тексте
 	var cleanLink string
 	for _, word := range strings.Fields(linkArg) {
 		if strings.Contains(word, "max.ru/join/") || strings.HasPrefix(word, "join/") || (len(word) > 20 && !strings.HasPrefix(word, "+")) {
@@ -237,7 +236,6 @@ func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkA
 		canWrite = true
 	}
 
-	// Обновляем состояние пользователя
 	if user != nil {
 		user.mu.Lock()
 		user.PortalTitles[cid] = title
@@ -253,7 +251,6 @@ func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkA
 		user.SavePortal(cid)
 	}
 
-	// Создаем/находим комнату-портал
 	portalRoom := getOrCreatePortalRoom(ctx, as, user, cid, title, chatType, description)
 	if portalRoom != "" {
 		var targetMXID id.UserID
@@ -280,10 +277,9 @@ func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkA
 			_ = getChannelGhostIntent(ctx, cid, title, "")
 		}
 
-		// Синхронизируем закрепленное сообщение, если оно есть в объекте чата
 		syncChatPinnedMessage(ctx, user, cid, portalRoom, chatMap)
 
-		// Автоматически подгружаем сообщения истории при создании комнаты (без отчета о синхронизации)
+		// Silently backfill initial history for the newly joined room.
 		historyCount := AppConfig.Sync.InitialHistoryCount
 		if historyCount <= 0 {
 			historyCount = 10
@@ -302,7 +298,7 @@ func handleJoinChatLink(ctx context.Context, user *User, roomID id.RoomID, linkA
 	}
 }
 
-// handleOpcodeChatDeleteOrLeave обрабатывает входящие пуш-уведомления об удалении чата или выходе из группы в MAX (Opcode 52/58)
+// handleOpcodeChatDeleteOrLeave handles MAX chat deletion or group leave pushes (Opcodes 52 / 58).
 func handleOpcodeChatDeleteOrLeave(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if pkt == nil {
 		return

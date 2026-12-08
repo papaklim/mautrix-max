@@ -109,7 +109,7 @@ func sendE2EEEvent(ctx context.Context, roomID id.RoomID, content event.MessageE
 		if err == nil && encryptedContent != nil {
 			_, errSend := as.BotIntent().SendMessageEvent(ctx, roomID, event.EventEncrypted, encryptedContent)
 			if errSend == nil {
-				debugLog(" [E2EE SUCCESS] Sent encrypted event (%s) to room %s", content.MsgType, roomID)
+				debugLog("[E2EE SUCCESS] Sent encrypted event (%s) to room %s", content.MsgType, roomID)
 				return
 			}
 			log.Printf("[E2EE Send Event Error] Room %s: %v", roomID, errSend)
@@ -187,7 +187,7 @@ func sendEncryptedNotice(ctx context.Context, roomID id.RoomID, msg string) {
 	go sendE2EEEvent(context.Background(), roomID, content)
 }
 
-// sendEncryptedMessage отправляет сообщение в формате MsgText (вызывает пуш-уведомление)
+// sendEncryptedMessage sends an encrypted m.text message (triggers push notifications).
 func sendEncryptedMessage(ctx context.Context, roomID id.RoomID, msg string) {
 	plainBody := stripHTMLTags(msg)
 	formattedHTML := prepareFormattedHTML(msg)
@@ -237,28 +237,28 @@ func GenerateAndUploadCrossSigningKeys(ctx context.Context) error {
 		return fmt.Errorf("cryptoHelper machine is nil")
 	}
 
-	debugLog(" [CrossSigning] Checking existing Cross-Signing keys for @maxbot...")
+	debugLog("[CrossSigning] Checking existing Cross-Signing keys for @maxbot...")
 
 	// Check if cross-signing keys already exist on server
 	botUserID := as.BotIntent().Client.UserID
 	existingKeys, err := cryptoHelper.Machine().CryptoStore.GetCrossSigningKeys(ctx, botUserID)
 	if err == nil && len(existingKeys) > 0 {
-		debugLog(" [CrossSigning] Cross-signing keys already exist on server (%d keys), skipping generation", len(existingKeys))
+		debugLog("[CrossSigning] Cross-signing keys already exist on server (%d keys), skipping generation", len(existingKeys))
 		_ = SignOwnDevice(ctx)
 		return nil
 	}
 
-	log.Printf(" [CrossSigning] No existing cross-signing keys found, generating new ones...")
+	log.Printf("[CrossSigning] No existing cross-signing keys found, generating new ones...")
 	xsk, err := cryptoHelper.Machine().GenerateCrossSigningKeys()
 	if err != nil {
-		log.Printf(" [CrossSigning Note] Generate keys note: %v", err)
+		log.Printf("[CrossSigning Note] Generate keys note: %v", err)
 	}
 
 	err = cryptoHelper.Machine().PublishCrossSigningKeys(ctx, xsk, nil)
 	if err != nil {
 		log.Printf("[CrossSigning Publish Warning] %v", err)
 	} else {
-		debugLog(" [CrossSigning SUCCESS] Master, Self-Signing, and User-Signing keys published!")
+		debugLog("[CrossSigning SUCCESS] Master, Self-Signing, and User-Signing keys published!")
 	}
 
 	_ = SignOwnDevice(ctx)
@@ -283,6 +283,6 @@ func SignOwnDevice(ctx context.Context) error {
 		return fmt.Errorf("failed to sign own device: %w", err)
 	}
 
-	debugLog(" [CrossSigning Device Signed] Successfully self-signed bot device %s!", botDeviceID)
+	debugLog("[CrossSigning Device Signed] Successfully self-signed bot device %s!", botDeviceID)
 	return nil
 }

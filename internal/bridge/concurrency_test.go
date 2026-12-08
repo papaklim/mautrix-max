@@ -63,8 +63,7 @@ func TestGetUserByRoomIDNoDeadlock(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveUser failed: %v", err)
 	}
-	// Сохраняем портал в БД, не загружая его в u.PortalRooms в памяти,
-	// чтобы GetUserByRoomID гарантированно пошел по ветке БД -> GetUserByMXID.
+	// Store the portal in DB without loading it into u.PortalRooms so GetUserByRoomID hits the DB -> GetUserByMXID path.
 	roomID := id.RoomID("!room101:test.local")
 	if err := db.SavePortal(&DBPortal{
 		ChatID:       101,
@@ -434,7 +433,7 @@ func TestContactResolveNegativeCacheAndSingleflight(t *testing.T) {
 		PortalRooms: make(map[int64]id.RoomID),
 	}
 
-	// A. Singleflight на один ID: 20 параллельных вызовов дают 1 WS запрос.
+	// Singleflight per ID: 20 concurrent calls produce a single WS request.
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
@@ -451,7 +450,7 @@ func TestContactResolveNegativeCacheAndSingleflight(t *testing.T) {
 		t.Fatalf("expected 1 singleflight Opcode 32 request, got %d", contactRPCs.Load())
 	}
 
-	// B. Negative cache: отсутствующий контакт 5002 кэшируется, затем сбрасывается через Opcode 131.
+	// Negative cache: missing contact 5002 is cached, then invalidated by Opcode 131.
 	name, _ := resolveContactProfileForUser(ctx, u, 5002)
 	if name != "" {
 		t.Fatalf("expected empty name for missing contact 5002, got %q", name)
@@ -479,7 +478,7 @@ func TestContactResolveNegativeCacheAndSingleflight(t *testing.T) {
 		t.Fatalf("expected 'Elena' after Opcode 131 invalidated negative cache, got %q", name3)
 	}
 
-	// C. Пакетное разрешение чанками по 50 для 65 контактов -> 2 батча (50 + 15).
+	// Batch resolution in chunks of 50 for 65 contacts -> 2 batches (50 + 15).
 	batchSizesMu.Lock()
 	batchSizes = nil
 	batchSizesMu.Unlock()
@@ -618,8 +617,7 @@ func TestSavedMessagesAvatarIdempotent(t *testing.T) {
 		t.Fatal("expected user to be loaded")
 	}
 
-	// У самого владельца есть личная аватарка в MAX; checkAndUpdatePortalAvatar не должен
-	// пытаться применять её к комнате «Избранное» и сбрасывать аватарку комнаты.
+	// Owner has a personal MAX avatar; checkAndUpdatePortalAvatar must not apply it to Saved Messages.
 	ghostAvatars.Store(viewerID, "https://i.oneme.ru/i?r=OWNER_PERSONAL_PHOTO")
 	checkAndUpdatePortalAvatar(context.Background(), nil, u, viewerID, viewerID, SavedMessagesTitle, roomID)
 
@@ -627,8 +625,7 @@ func TestSavedMessagesAvatarIdempotent(t *testing.T) {
 		t.Fatalf("expected SavedMessages raw avatar to remain empty, got %q", gotRaw)
 	}
 
-	// Имитируем рестарт (badgedMXCCache и currentRoomAvatars пусты):
-	// SetBadgedRoomAvatarForce с force=false не должен заново заливать картинку в Synapse.
+	// Simulate restart (empty in-memory caches): SetBadgedRoomAvatarForce(force=false) must not re-upload.
 	badgedMXCCache = sync.Map{}
 	currentRoomAvatars = sync.Map{}
 	SetBadgedRoomAvatarForce(context.Background(), nil, viewerID, "", SavedMessagesTitle, roomID, false)
@@ -697,8 +694,8 @@ func TestAvatarDedupBySHA256AcrossRotatingURL(t *testing.T) {
 		t.Fatal("expected user to be loaded")
 	}
 
-	// Имитируем рестарт (RAM-кэши пусты) и смену подписанного ?r= в MAX при неизменных байтах фото.
-	// as == nil: если код попытается загрузить новый MXC или отправить state event, тест сразу упадет.
+	// Simulate restart (empty RAM caches) and a rotated signed ?r= URL with identical image bytes.
+	// With as == nil, any attempt to upload a new MXC or send a state event will fail the test.
 	badgedMXCCache = sync.Map{}
 	currentRoomAvatars = sync.Map{}
 
@@ -718,7 +715,7 @@ func TestAvatarDedupBySHA256AcrossRotatingURL(t *testing.T) {
 		t.Fatalf("unexpected DB portal state: badged=%q avatar=%q hash=%q", p.BadgedAvatar, p.Avatar, p.AvatarHash)
 	}
 
-	// Повторный вызов с уже сохраненным newURL не должен делать HTTP-запрос вообще.
+	// Calling again with the already-saved newURL must not make any HTTP request.
 	SetBadgedRoomAvatar(context.Background(), nil, chatID, newURL, "Госуслуги", roomID)
 	if fetchCount.Load() != 1 {
 		t.Fatalf("expected 0 extra HTTP fetches for unchanged URL, got total %d", fetchCount.Load())

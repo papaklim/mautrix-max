@@ -12,8 +12,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// extractContactDisplayName извлекает наиболее полное отображаемое имя контакта из структуры MAX
-// с обязательным учетом фамилии (firstName + " " + lastName), если она есть.
+// extractContactDisplayName extracts the best available display name (including last name) from a MAX contact object.
 func extractContactDisplayName(cMap map[string]interface{}) string {
 	if cMap == nil {
 		return ""
@@ -52,7 +51,7 @@ func extractContactDisplayName(cMap map[string]interface{}) string {
 		return last
 	}
 
-	// 1. Приоритет списка names (CUSTOM -> ONEME -> PHONE -> любой другой)
+	// Prefer names list in order: CUSTOM -> ONEME -> PHONE -> any.
 	if namesList, ok := cMap["names"].([]interface{}); ok && len(namesList) > 0 {
 		var customName, onemeName, phoneName, fallbackName string
 		for _, n := range namesList {
@@ -96,7 +95,6 @@ func extractContactDisplayName(cMap map[string]interface{}) string {
 		}
 	}
 
-	// 2. Верхнеуровневые поля в cMap
 	first, _ := cMap["firstName"].(string)
 	last, _ := cMap["lastName"].(string)
 	n, _ := cMap["name"].(string)
@@ -135,7 +133,7 @@ func extractContactDisplayName(cMap map[string]interface{}) string {
 	return ""
 }
 
-// handleOpcodeContacts обрабатывает список контактов/чатов (Opcode 32 — GetChats).
+// handleOpcodeContacts handles contact and chat list responses (Opcode 32).
 func handleOpcodeContacts(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
 	if !ok {
@@ -304,8 +302,7 @@ func handleOpcodeContacts(ctx context.Context, u *User, pkt *maxgo.Packet) {
 						rID, hasRoom := u.PortalRooms[dialogCID]
 						_, hasType := u.PortalChatTypes[dialogCID]
 						u.mu.RUnlock()
-						// Чат принадлежит пользователю u, если он уже есть в его порталах (по названию, комнате или типу),
-						// либо если по формуле XOR диалог связывает пользователя u и данный userID.
+						// Chat belongs to user u if tracked in their portals or linked via XOR DialogID.
 						isUserDialog := hasTitle || (hasRoom && rID != "") || hasType
 						if !isUserDialog && u.MaxViewerID != 0 {
 							isUserDialog = (u.MaxViewerID ^ userID) == dialogCID
@@ -364,12 +361,10 @@ func handleOpcodeContacts(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	}
 }
 
-// handleOpcodeContactUpdate обрабатывает пуш-уведомление об изменении профиля контакта (Opcode 131).
-// Сервер MAX отправляет этот пакет, когда контакт меняет имя или аватарку.
-// Пакет содержит объект contact с полями: id, names[], baseUrl, baseRawUrl, photoId.
+// handleOpcodeContactUpdate handles contact profile push notifications (Opcode 131).
 func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if pkt.Cmd != 0 {
-		return // Обрабатываем только push (cmd=0)
+		return
 	}
 
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
@@ -393,15 +388,12 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 		return
 	}
 
-	// Извлекаем отображаемое имя контакта с учетом фамилии
 	displayName := extractContactDisplayName(contactMap)
 
-	// Извлекаем URL аватарки (предпочитаем baseRawUrl — без кропа)
 	avatarURL := extractContactAvatarURL(contactMap)
 
-	log.Printf(" [Opcode 131 ContactUpdate] ID=%d name=%q avatar=%q", contactID, displayName, avatarURL)
+	log.Printf("[Opcode 131 ContactUpdate] ID=%d name=%q avatar=%q", contactID, displayName, avatarURL)
 
-	// Обновляем кэш имени и базу данных
 	if displayName != "" {
 		contactNames.Store(contactID, displayName)
 		if globalDB != nil {
@@ -415,7 +407,7 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 		unresolvedContacts.Delete(contactID)
 	}
 
-	// Обновляем ghost-профиль (аватарка ghost-пользователя @max_<id>:...)
+	// Update ghost profile and any linked 1-on-1 portal rooms.
 	go func(userID int64, name, avURL string) {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -424,7 +416,6 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 			syncGhostProfile(bgCtx, ghost, userID, name, avURL)
 		}
 
-		// Находим все 1-on-1 комнаты, привязанные к этому контакту, и обновляем их
 		viewerID := int64(0)
 		if u != nil && u.MaxViewerID != 0 {
 			viewerID = u.MaxViewerID
@@ -433,10 +424,8 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 			return
 		}
 
-		// Прямой расчёт DialogID = ViewerID ^ ContactID
 		dialogCID := viewerID ^ userID
 
-		// Обновляем состояние пользователя
 		if u != nil {
 			u.mu.Lock()
 			if name != "" {
@@ -450,7 +439,6 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 			u.SavePortal(dialogCID)
 		}
 
-		// Обновляем комнату Matrix (название + брендированная аватарка)
 		roomID := u.GetPortalRoom(dialogCID)
 		if roomID == "" && globalDB != nil {
 			if p, err := globalDB.GetPortalByChatID(dialogCID); err == nil && p != nil {
@@ -467,7 +455,7 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 			}
 		}
 
-		// Также ищем по chatToUserID на случай нестандартного маппинга
+		// Also scan chatToUserID for non-XOR dialog mappings.
 		chatToUserID.Range(func(key, val interface{}) bool {
 			dCID := key.(int64)
 			mappedUID := val.(int64)
@@ -492,8 +480,8 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 	}(contactID, displayName, avatarURL)
 }
 
-// processChatUpdate извлекает метаданные чата из chatMap (приходящего в Opcode 135 или Opcode 128)
-// и обновляет состояние портала в памяти моста и базе данных PostgreSQL.
+// processChatUpdate extracts chat metadata from Opcode 135 or Opcode 128 payloads
+// and updates in-memory portal state and database records.
 func processChatUpdate(ctx context.Context, u *User, chatMap map[string]interface{}) int64 {
 	if chatMap == nil {
 		return 0
@@ -562,7 +550,7 @@ func processChatUpdate(ctx context.Context, u *User, chatMap map[string]interfac
 		cType = "GROUP"
 	}
 
-	// Если это 1-on-1 диалог (DIALOG), извлекаем ID собеседника из participants
+	// For 1-on-1 dialogs, extract the peer user ID from participants.
 	myViewerID := int64(0)
 	if u != nil && u.MaxViewerID != 0 {
 		myViewerID = u.MaxViewerID
@@ -618,7 +606,7 @@ func processChatUpdate(ctx context.Context, u *User, chatMap map[string]interfac
 	log.Printf("[ChatUpdate Processed] ChatID=%d (type=%s, partnerID=%d) title=%q icon=%q",
 		chatID, cType, partnerID, savedTitle, baseIconUrl)
 
-	// Если имя контакта еще не известно, сразу же запрашиваем профиль через Opcode 32 без задержек
+	// Request contact profile immediately via Opcode 32 if the peer name is still unknown.
 	if (savedTitle == "" || strings.HasPrefix(savedTitle, "Пользователь ")) && partnerID != 0 {
 		go func(pID int64, usr *User) {
 			var client *maxgo.Client
@@ -659,8 +647,7 @@ func processChatUpdate(ctx context.Context, u *User, chatMap map[string]interfac
 	return chatID
 }
 
-// handleOpcodeChatUpdate обрабатывает пуш-уведомление об изменении чата или создании нового диалога (Opcode 135).
-// Сервер MAX отправляет этот пакет, когда меняется название, иконка, описание или появляется новый диалог.
+// handleOpcodeChatUpdate handles chat metadata and new dialog push notifications (Opcode 135).
 func handleOpcodeChatUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if pkt.Cmd != 0 {
 		return

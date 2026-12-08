@@ -35,7 +35,7 @@ func TestFormatMaxTextElementsAndUTF16(t *testing.T) {
 		t.Fatalf("expected link tag in html: %q", htmlOut)
 	}
 
-	// Многострочный текст без elements должен экранировать HTML и ставить <br/>
+	// Multiline text without elements must escape HTML and convert newlines to <br/>.
 	_, multiHTML := formatMaxText("<b>line1</b>\nline2", nil)
 	if multiHTML != "&lt;b&gt;line1&lt;/b&gt;<br/>line2" {
 		t.Fatalf("unexpected multiline html: %q", multiHTML)

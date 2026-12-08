@@ -7,8 +7,6 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// ----------------- User Methods -----------------
-
 func (d *Database) GetUser(mxid id.UserID) (*DBUser, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -136,8 +134,6 @@ func (d *Database) SaveUser(u *DBUser) error {
 		return err
 	}
 }
-
-// ----------------- Portal Methods -----------------
 
 func (d *Database) GetPortal(chatID int64, receiverMXID id.UserID) (*DBPortal, error) {
 	d.mu.RLock()

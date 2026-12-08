@@ -216,7 +216,7 @@ func LoadConfig(path string) error {
 
 	configPath = path
 
-	// Значения по умолчанию
+	// Defaults
 	AppConfig.Bridge.PreserveDeletedMessages = true
 	AppConfig.Bridge.AvatarBadge = true
 	AppConfig.Bridge.DisconnectNoticeDelay = 30 * time.Second
@@ -369,7 +369,7 @@ type SessionData struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
-// PortalEntry хранит данные об одном портальном чате
+// PortalEntry holds persisted metadata for a single bridged portal room.
 type PortalEntry struct {
 	RoomID       id.RoomID `json:"room_id"`
 	Title        string    `json:"title,omitempty"`

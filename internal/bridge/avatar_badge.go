@@ -180,7 +180,7 @@ func bilinearSample(img image.Image, u, v float64) color.RGBA {
 	}
 }
 
-// GenerateBadgedAvatar создает 1024x1024 Retina аватарку с наложенным сглаженным бейджем MAX
+// GenerateBadgedAvatar renders a 1024x1024 avatar with an anti-aliased MAX badge overlay.
 func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]byte, error) {
 	rawLogoOnce.Do(func() {
 		if len(embeddedMaxLogoPNG) > 0 {
@@ -203,7 +203,7 @@ func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]
 	size := 1024
 	dst := image.NewRGBA(image.Rect(0, 0, size, size))
 
-	// 1. Рисуем базу (фото или цветной фон с инициалами)
+	// Render the base layer (photo or gradient with initials).
 	if len(rawPhotoBytes) == 0 && (targetID == 0 || name == SavedMessagesTitle) {
 		rawPhotoBytes = embeddedSavedMessagesPNG
 	}
@@ -217,7 +217,7 @@ func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]
 	}
 
 	if decodedPhoto != nil {
-		// Центрированное масштабирование фото с сохранением пропорций (Center Crop)
+		// Center-crop photo preserving aspect ratio.
 		pb := decodedPhoto.Bounds()
 		pw, ph := pb.Dx(), pb.Dy()
 		var srcRect image.Rectangle
@@ -230,7 +230,7 @@ func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]
 		}
 		xdraw.CatmullRom.Scale(dst, dst.Bounds(), decodedPhoto, srcRect, xdraw.Over, nil)
 	} else {
-		// Диагональный градиент MAX (0,0 -> size,size) + Инициалы
+		// Diagonal gradient background with initials.
 		grad := getGradientForTarget(targetID, name)
 		for y := 0; y < size; y++ {
 			for x := 0; x < size; x++ {
@@ -274,7 +274,7 @@ func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]
 		}
 	}
 
-	// 2. Накладываем сглаженный бейдж MAX
+	// Overlay the anti-aliased MAX badge.
 	if rawLogo != nil {
 		badgeRadius := 150.0
 		borderWidth := 16.0
@@ -335,7 +335,7 @@ func GenerateBadgedAvatar(rawPhotoBytes []byte, name string, targetID int64) ([]
 	return buf.Bytes(), nil
 }
 
-// resolveTargetUserID определяет целевой UserID контакта для 1-on-1 диалогов (или ChatID для групп)
+// resolveTargetUserID returns the peer UserID for 1-on-1 dialogs or ChatID for groups.
 func resolveTargetUserID(u *User, chatID int64) int64 {
 	if chatID <= 0 {
 		return chatID
@@ -374,9 +374,9 @@ func resolveTargetUserID(u *User, chatID int64) int64 {
 	return chatID
 }
 
-// normalizeAvatarURL нормализует URL аватарки для сравнения и кэширования.
-// Для MAX CDN (https://i.oneme.ru/i?r=<id>) сохраняет значимый query-параметр r,
-// отбрасывая прочие временные query-параметры и фрагменты.
+// normalizeAvatarURL normalizes an avatar URL for comparison and caching.
+// For MAX CDN URLs (https://i.oneme.ru/i?r=<id>), it preserves the r query parameter
+// and strips transient parameters and fragments.
 func normalizeAvatarURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -466,7 +466,7 @@ func getOrGenerateBadgedAvatarFromBytes(ctx context.Context, as *appservice.AppS
 	return mxcStr, photoHashHex
 }
 
-// getOrGenerateBadgedAvatarMXC возвращает или генерирует mxc URI для брендированной аватарки
+// getOrGenerateBadgedAvatarMXC returns a cached or newly generated badged avatar MXC URI.
 func getOrGenerateBadgedAvatarMXC(ctx context.Context, as *appservice.AppService, chatID int64, rawURL, title string) string {
 	if title == "" {
 		title = getContactTitle(chatID)
@@ -486,12 +486,12 @@ func getOrGenerateBadgedAvatarMXC(ctx context.Context, as *appservice.AppService
 	return mxcStr
 }
 
-// SetBadgedRoomAvatar загружает фото (или использует имя), создает брендированную аватарку 1024x1024 и ставит её на комнату портала
+// SetBadgedRoomAvatar generates a 1024x1024 badged avatar and applies it to the portal room if changed.
 func SetBadgedRoomAvatar(ctx context.Context, as *appservice.AppService, chatID int64, rawURL, title string, roomID id.RoomID) {
 	SetBadgedRoomAvatarForce(ctx, as, chatID, rawURL, title, roomID, false)
 }
 
-// SetBadgedRoomAvatarForce аналогичен SetBadgedRoomAvatar, но при force=true принудительно перегенерирует и перезаливает аватарку
+// SetBadgedRoomAvatarForce is like SetBadgedRoomAvatar, but forces regeneration and re-upload when force is true.
 func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, chatID int64, rawURL, title string, roomID id.RoomID, force bool) {
 	var u *User
 	if roomID != "" {
@@ -558,14 +558,12 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 		}
 	}
 
-	// Проверяем существующий аватар комнаты:
-	// 1. Из памяти моста (currentRoomAvatars)
+	// Check existing room avatar state: in-memory cache, DB, then user cache.
 	var existingBadged, lastRawAvatar, lastAvatarHash string
 	if cur, ok := currentRoomAvatars.Load(roomID); ok && cur != nil && cur.(string) != "" {
 		existingBadged = cur.(string)
 	}
 
-	// 2. Из базы данных порталов
 	if globalDB != nil {
 		if p, err := globalDB.GetPortalByRoomID(roomID); err == nil && p != nil {
 			if existingBadged == "" && p.BadgedAvatar != "" {
@@ -581,7 +579,6 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 		}
 	}
 
-	// 3. Из данных пользователя
 	if u != nil {
 		u.mu.RLock()
 		if existingBadged == "" {
@@ -602,10 +599,8 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 	var photoBytes []byte
 	var photoFetched bool
 
-	// Если на комнате уже установлена аватарка:
-	// При force=true пропускаем все ранние возвраты.
-	// Для Избранного иконка статическая (embedded), поэтому если аватар уже задан — не перезаливаем его.
-	// Для обычных комнат: сначала сравниваем URL, а при смене токена ?r=... — сравниваем SHA-256 байтов фото.
+	// Skip re-uploading unchanged avatars unless force is true:
+	// Saved Messages uses a static embedded icon; regular rooms compare URL first, then SHA-256 bytes.
 	if !force {
 		if isSaved {
 			if existingBadged == "" && as != nil {
@@ -638,7 +633,7 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 				return
 			}
 
-			// URL изменился (например, MAX обновил подписанный ?r=...) — скачиваем и сравниваем SHA-256 байтов.
+			// URL changed (e.g. rotated signed ?r= token); download and compare SHA-256 bytes.
 			fetched, fetchErr := fetchAvatarBytes(ctx, rawURL)
 			if fetchErr != nil {
 				log.Printf("[AvatarBadge] Failed to fetch avatar URL for %s (ChatID=%d), keeping existing avatar: %v", title, chatID, fetchErr)
@@ -648,7 +643,7 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 			photoFetched = true
 			newHash := computeAvatarHash(photoBytes)
 			if lastAvatarHash != "" && newHash == lastAvatarHash {
-				// Содержимое картинки не изменилось — обновляем только сохраненный URL в памяти/БД без нового m.room.avatar.
+				// Image bytes unchanged: update stored URL without sending a new m.room.avatar event.
 				currentRoomAvatars.Store(roomID, existingBadged)
 				targetID := resolveTargetUserID(u, chatID)
 				if cleanRaw != "" {
@@ -719,10 +714,10 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 			u.mu.Unlock()
 			u.SavePortal(chatID)
 		}
-		return // Уже установлена именно эта брендированная аватарка — не спамим State Event в таймлайн!
+		return
 	}
 
-	// Проверяем текущее состояние комнаты в Matrix, чтобы не дублировать событие
+	// Check current Matrix room state to avoid emitting duplicate avatar events.
 	var avatarEv event.RoomAvatarEventContent
 	if errState := as.BotIntent().StateEvent(ctx, roomID, event.StateRoomAvatar, "", &avatarEv); errState == nil {
 		if string(avatarEv.URL) == mxcStr {
@@ -795,8 +790,7 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 	}
 }
 
-// deleteSynapseMedia удаляет медиафайл из Synapse Media Repository через Admin API.
-// Используется для очистки устаревших брендированных аватарок при обновлении фото контакта.
+// deleteSynapseMedia deletes a media item via the Synapse Admin API to clean up superseded badged avatars.
 func deleteSynapseMedia(ctx context.Context, mxcURI string) {
 	// mxc://server_name/media_id -> server_name, media_id
 	mxcURI = strings.TrimPrefix(mxcURI, "mxc://")

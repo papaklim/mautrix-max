@@ -9,9 +9,8 @@ import (
 	"os/exec"
 )
 
-// convertVoiceAndGetWaveform конвертирует аудиофайл в Ogg Opus и рассчитывает
-// массив из 64 нормализованных амплитуд (0..1024) и точную длительность в миллисекундах
-// для нативных голосовых сообщений Element X (спецификация MSC3245 / MSC1767).
+// convertVoiceAndGetWaveform transcodes audio to Ogg Opus and computes a 64-bar normalized
+// waveform (0..1024) and duration in milliseconds for Matrix voice messages (MSC3245 / MSC1767).
 func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []int, durationMs int, err error) {
 	if len(audioData) == 0 {
 		return nil, nil, 0, fmt.Errorf("empty audio data")
@@ -30,7 +29,7 @@ func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []in
 	}
 	tmpInput.Close()
 
-	// 1. Декодируем в 1-канальный 8 кГц PCM s16le для расчета волновой формы и длительности
+	// Decode to mono 8 kHz s16le PCM to measure duration and waveform peaks.
 	pcmCmd := exec.Command("ffmpeg",
 		"-hide_banner",
 		"-loglevel", "error",
@@ -57,20 +56,17 @@ func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []in
 		return nil, nil, 0, fmt.Errorf("no PCM audio samples decoded")
 	}
 
-	// Точная длительность в миллисекундах: sample_count * 1000 / 8000
 	durationMs = (numSamples * 1000) / 8000
 	if durationMs == 0 {
 		durationMs = 1000
 	}
 
-	// Читаем int16 сэмплы
 	samples := make([]int16, numSamples)
 	reader := bytes.NewReader(pcmBytes)
 	if err := binary.Read(reader, binary.LittleEndian, &samples); err != nil {
 		return nil, nil, durationMs, fmt.Errorf("failed to parse PCM samples: %w", err)
 	}
 
-	// Формируем 64 столбика волновой формы
 	const targetBars = 64
 	waveform = make([]int, targetBars)
 
@@ -99,7 +95,6 @@ func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []in
 			}
 		}
 
-		// Нормализация в диапазон 0..1024
 		val := int((float64(maxPeak) / 32768.0) * 1024.0)
 		if val > 1024 {
 			val = 1024
@@ -109,7 +104,7 @@ func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []in
 		waveform[i] = val
 	}
 
-	// 2. Кодируем аудио в компактный Ogg Opus
+	// Encode to compact Ogg Opus.
 	tmpOutput, err := os.CreateTemp("", "voice-out-*.ogg")
 	if err != nil {
 		return nil, waveform, durationMs, fmt.Errorf("failed to create temp output: %w", err)
@@ -133,7 +128,7 @@ func convertVoiceAndGetWaveform(audioData []byte) (oggData []byte, waveform []in
 	oggCmd.Stderr = &oggErrBuf
 
 	if err := oggCmd.Run(); err != nil {
-		// Если перекодирование в Opus не удалось, используем исходные данные
+		// Fall back to original audio bytes if Opus encoding fails.
 		return audioData, waveform, durationMs, nil
 	}
 

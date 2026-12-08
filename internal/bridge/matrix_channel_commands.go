@@ -484,7 +484,7 @@ func handleCreatedChat(ctx context.Context, u *User, replyRoom id.RoomID, chat *
 		u.mu.Lock()
 		u.PortalTitles[cid] = chat.Title
 		u.PortalChatTypes[cid] = chat.Type
-		u.PortalCanWrite[cid] = true // Создатель чата/канала всегда имеет права на запись
+		u.PortalCanWrite[cid] = true // Creator always has write permission.
 		if chat.Description != "" {
 			u.PortalTopics[cid] = chat.Description
 		}

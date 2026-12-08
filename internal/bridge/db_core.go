@@ -66,7 +66,7 @@ func InitDatabase(uri string) (*Database, error) {
 		if connStr == "" {
 			connStr = "/data/mautrix-max.db"
 		}
-		// Поддержка _foreign_keys=on и _journal_mode=WAL для SQLite
+		// Enable foreign keys and WAL mode for SQLite.
 		if !strings.Contains(connStr, "?") {
 			connStr += "?_foreign_keys=on&_journal_mode=WAL"
 		}
@@ -250,7 +250,7 @@ func (d *Database) createSchema() error {
 		}
 	}
 
-	// Миграция: добавление avatar_mxc, presence полей в contacts и avatar_hash в portals
+	// Schema migrations for avatar_mxc, presence columns on contacts, and avatar_hash on portals.
 	if d.dialect == "postgres" {
 		_, _ = d.db.Exec(`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS avatar_mxc TEXT DEFAULT '';`)
 		_, _ = d.db.Exec(`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS presence_status INTEGER DEFAULT 0;`)
@@ -290,20 +290,17 @@ func (d *Database) Close() error {
 	return nil
 }
 
-// ----------------- Auto Migration From JSON -----------------
-
+// AutoMigrateFromJSON imports legacy JSON state files (session, control, portals, polls) into the database.
 func (d *Database) AutoMigrateFromJSON(adminMXID id.UserID) {
 	if adminMXID == "" {
 		return
 	}
 
-	// 1. Проверяем, есть ли уже этот пользователь в БД
 	existingUser, err := d.GetUser(adminMXID)
 	if err != nil {
 		log.Printf("[AutoMigrate] Check user err: %v", err)
 	}
 
-	// Миграция session.json
 	sessionPath := "/data/session.json"
 	if _, err := os.Stat(sessionPath); os.IsNotExist(err) {
 		sessionPath = "session.json"
@@ -338,7 +335,6 @@ func (d *Database) AutoMigrateFromJSON(adminMXID id.UserID) {
 		_ = os.Rename(sessionPath, sessionPath+".bak")
 	}
 
-	// Миграция control.json
 	controlPath := "/data/control.json"
 	if _, err := os.Stat(controlPath); os.IsNotExist(err) {
 		controlPath = "control.json"
@@ -368,7 +364,6 @@ func (d *Database) AutoMigrateFromJSON(adminMXID id.UserID) {
 		_ = os.Rename(controlPath, controlPath+".bak")
 	}
 
-	// Миграция portals.json
 	portalsPath := "/data/portals.json"
 	if _, err := os.Stat(portalsPath); os.IsNotExist(err) {
 		portalsPath = "portals.json"
@@ -405,7 +400,6 @@ func (d *Database) AutoMigrateFromJSON(adminMXID id.UserID) {
 		_ = os.Rename(portalsPath, portalsPath+".bak")
 	}
 
-	// Миграция polls.json
 	pollsPath := "/data/polls.json"
 	if _, err := os.Stat(pollsPath); os.IsNotExist(err) {
 		pollsPath = "polls.json"

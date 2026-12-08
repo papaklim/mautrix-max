@@ -20,7 +20,7 @@ func TestTTLCacheExpirationAndCapacity(t *testing.T) {
 		t.Fatalf("expected len 5, got %d", got)
 	}
 
-	// Переполнение вытесняет самую старую запись k0
+	// Overflow evicts the oldest entry (k0).
 	now = now.Add(time.Second)
 	c.Store("k5", 5)
 	if _, ok := c.Load("k0"); ok {
@@ -30,7 +30,7 @@ func TestTTLCacheExpirationAndCapacity(t *testing.T) {
 		t.Fatalf("expected k5=5, got %v (%v)", v, ok)
 	}
 
-	// Истечение TTL
+	// TTL expiration.
 	now = now.Add(15 * time.Second)
 	if _, ok := c.Load("k5"); ok {
 		t.Fatalf("expected k5 to expire")

@@ -53,8 +53,7 @@ func parseInt64(v interface{}) int64 {
 	return 0
 }
 
-// FormatMaxText преобразует сырой текст MAX с массивом elements (в кодовых единицах UTF-16)
-// в plainText и HTML для Matrix.
+// FormatMaxText converts raw MAX text and UTF-16 element spans into plain text and Matrix HTML.
 func FormatMaxText(rawText string, elements []interface{}) (plainText, htmlText string) {
 	plainText = rawText
 	if len(rawText) == 0 {
@@ -115,7 +114,7 @@ func FormatMaxText(rawText string, elements []interface{}) (plainText, htmlText 
 		return rawText, ""
 	}
 
-	// MAX передает from/length в UTF-16 code units (спецификация JavaScript web-клиента).
+	// MAX reports element offsets and lengths in UTF-16 code units.
 	u16 := utf16.Encode([]rune(rawText))
 	totalLen := len(u16)
 

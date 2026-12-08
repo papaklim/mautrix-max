@@ -20,10 +20,10 @@ type reactionRecord struct {
 }
 
 var (
-	reactionMap        sync.Map // id.EventID -> reactionRecord (сопоставление событий реакций с данными сообщения)
-	activeReactions    sync.Map // string(maxMsgID_emoji_userID) -> id.EventID (активные реакции в Matrix)
-	lastUserReaction   sync.Map // key: string(maxMsgID_senderMXID) -> string(emoji) (последняя реакция пользователя)
-	userReactionEvents sync.Map // key: string(maxMsgID_senderMXID) -> id.EventID (EventID последней реакции пользователя)
+	reactionMap        sync.Map // id.EventID -> reactionRecord
+	activeReactions    sync.Map // "maxMsgID_emoji_userID" -> id.EventID
+	lastUserReaction   sync.Map // "maxMsgID_senderMXID" -> emoji
+	userReactionEvents sync.Map // "maxMsgID_senderMXID" -> id.EventID
 )
 
 func handleOutgoingMatrixReaction(ctx context.Context, user *User, roomID id.RoomID, targetChatID int64, targetEventID id.EventID, emoji string, reactionEventID id.EventID) {
@@ -39,7 +39,7 @@ func handleOutgoingMatrixReaction(ctx context.Context, user *User, roomID id.Roo
 		}
 		userKey := fmt.Sprintf("%d_%s", maxMsgID, userMXID)
 
-		// Автоматически отзываем старую реакцию пользователя в Matrix при установке новой
+		// Automatically redact the user's previous reaction when setting a new one.
 		if prevEvtVal, ok := userReactionEvents.Load(userKey); ok && prevEvtVal != nil {
 			prevEvtID := prevEvtVal.(id.EventID)
 			if prevEvtID != "" && prevEvtID != rxnEvtID {
@@ -56,7 +56,7 @@ func handleOutgoingMatrixReaction(ctx context.Context, user *User, roomID id.Roo
 		}
 		lastUserReaction.Store(userKey, key)
 
-		// Извлекаем чистый эмодзи без счетчика (если пользователь нажал на плашку вида "👍 48")
+		// Strip trailing counter suffix when clicking a channel counter pill (e.g. "<emoji> 48").
 		cleanKey := key
 		if parts := strings.Fields(key); len(parts) > 0 {
 			cleanKey = parts[0]
@@ -158,9 +158,8 @@ func syncReactionWithMatrix(ctx context.Context, roomID id.RoomID, targetEventID
 			return
 		}
 
-		// 1. Удаляем предыдущие реакции этого же пользователя на это сообщение в Matrix:
-		// Для собственных реакций (isOurReaction) удаляем любые старые реакции пользователя.
-		// Для счетчиков реакций в каналах/группах удаляем только старую версию счетчика того же самого эмодзи.
+		// Redact prior reactions by this sender on the same message:
+		// own reactions replace any previous reaction; channel counters replace only the same emoji.
 		emojiBase := emoji
 		if parts := strings.Fields(emoji); len(parts) > 0 {
 			emojiBase = parts[0]
@@ -194,7 +193,6 @@ func syncReactionWithMatrix(ctx context.Context, roomID id.RoomID, targetEventID
 			return true
 		})
 
-		// 2. Отправляем новую реакцию
 		rxnEvtID := sendGhostE2EEReaction(ctx, roomID, targetEventID, emoji, sendIntent, 0)
 		if rxnEvtID != "" {
 			activeReactions.Store(key, rxnEvtID)
@@ -212,7 +210,7 @@ func syncReactionWithMatrix(ctx context.Context, roomID id.RoomID, targetEventID
 			}
 		}
 	} else {
-		// Реакция снята полностью
+		// Reaction removed completely.
 		activeReactions.Range(func(k, v interface{}) bool {
 			kStr, ok1 := k.(string)
 			evtID, ok2 := v.(id.EventID)

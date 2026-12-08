@@ -11,7 +11,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// handleIncomingMAXLocation транслирует геолокацию из MAX в событие m.location в Matrix.
+// handleIncomingMAXLocation bridges a MAX geolocation attachment into a Matrix m.location event.
 func handleIncomingMAXLocation(ctx context.Context, roomID id.RoomID, lat, lon float64, msgID int64, intent *appservice.IntentAPI, ts int64) {
 	geoURI := fmt.Sprintf("geo:%.6f,%.6f", lat, lon)
 	content := map[string]interface{}{
@@ -37,6 +37,6 @@ func handleIncomingMAXLocation(ctx context.Context, roomID id.RoomID, lat, lon f
 		if msgID != 0 {
 			storeMsgIDMapping(resp.EventID, msgID)
 		}
-		log.Printf(" [MAX -> Matrix Location SUCCESS] Sent location (lat=%.6f, lon=%.6f) to room %s (EventID=%s)", lat, lon, roomID, resp.EventID)
+		log.Printf("[MAX -> Matrix Location SUCCESS] Sent location (lat=%.6f, lon=%.6f) to room %s (EventID=%s)", lat, lon, roomID, resp.EventID)
 	}
 }

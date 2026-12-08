@@ -1,3 +1,4 @@
+// Package maxgo implements a WebSocket client and binary protocol codec for the MAX messenger.
 package maxgo
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// Default connection and client metadata values for the MAX web protocol.
 const (
 	DefaultWSURL      = "wss://api.oneme.ru/websocket"
 	DefaultOrigin     = "https://web.max.ru"
@@ -21,8 +23,10 @@ const (
 	DefaultUA         = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
 
+// PacketHandler processes decoded incoming MAX protocol packets.
 type PacketHandler func(pkt *Packet)
 
+// Client manages a persistent MAX WebSocket connection, authentication state, and request/response correlation.
 type Client struct {
 	wsURL            string
 	appKey           string
@@ -41,10 +45,10 @@ type Client struct {
 	authReady        chan struct{}
 	connClosed       chan struct{}
 	parentCtx        context.Context
-	authToken        string // сохранённый токен для реконнекта
-	viewerID         int64  // ID пользователя для cookie
-	maxDeviceID      string // стабильный UUID v4 устройства для MAX (хранится в БД)
-	isClosed         bool   // флаг явного закрытия клиента
+	authToken        string // Saved token used on reconnect
+	viewerID         int64  // User ID for the auth cookie
+	maxDeviceID      string // Stable device UUID v4 persisted per user
+	isClosed         bool
 	readyFilesMu     sync.Mutex
 	readyFiles       map[int64]time.Time
 	readyWaiters     map[int64][]chan struct{}
@@ -52,6 +56,7 @@ type Client struct {
 	OnDisconnect     func()
 }
 
+// NewClient constructs a new Client with optional custom WebSocket URL and application key.
 func NewClient(wsURL string, appKey string) *Client {
 	if wsURL == "" {
 		wsURL = DefaultWSURL
@@ -70,7 +75,7 @@ func NewClient(wsURL string, appKey string) *Client {
 	}
 }
 
-// IsConnected возвращает true, если WebSocket-соединение активно и не закрыто.
+// IsConnected reports whether the WebSocket connection is active and not explicitly closed.
 func (c *Client) IsConnected() bool {
 	if !c.isOnline.Load() {
 		return false
@@ -81,7 +86,7 @@ func (c *Client) IsConnected() bool {
 	return connected
 }
 
-// IsReady возвращает true, если транспорт активен и авторизация по токену завершена (или токен не задан).
+// IsReady reports whether the transport is connected and token authentication has completed (or no token is set).
 func (c *Client) IsReady() bool {
 	if !c.isOnline.Load() {
 		return false
@@ -105,7 +110,7 @@ func (c *Client) IsReady() bool {
 	}
 }
 
-// NextCID возвращает гарантированно уникальный монотонно возрастающий клиентский ID сообщения.
+// NextCID returns a unique, monotonically increasing client message ID.
 func (c *Client) NextCID() int64 {
 	now := time.Now().UnixMilli()
 	for {
@@ -202,6 +207,7 @@ func (c *Client) pruneReadyFilesLocked(now time.Time) {
 	}
 }
 
+// SetAuth configures the session auth token and viewer ID used for cookies and reconnects.
 func (c *Client) SetAuth(token string, viewerID int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -209,29 +215,29 @@ func (c *Client) SetAuth(token string, viewerID int64) {
 	c.viewerID = viewerID
 }
 
-// GetViewerID возвращает viewerID текущего авторизованного пользователя.
+// GetViewerID returns the viewer ID of the currently configured user.
 func (c *Client) GetViewerID() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.viewerID
 }
 
-// SetMaxDeviceID устанавливает стабильный UUID устройства для MAX.
-// Должен вызываться с одним и тем же значением при каждом старте.
+// SetMaxDeviceID sets the stable MAX device UUID sent during handshake.
+// Callers should supply the same UUID across restarts.
 func (c *Client) SetMaxDeviceID(deviceID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.maxDeviceID = deviceID
 }
 
-// GetMaxDeviceID возвращает текущий MAX device UUID.
+// GetMaxDeviceID returns the configured MAX device UUID.
 func (c *Client) GetMaxDeviceID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.maxDeviceID
 }
 
-// SetAppVersion переопределяет версию веб-клиента MAX для handshake (Opcode 6).
+// SetAppVersion overrides the MAX web client version reported in the handshake (Opcode 6).
 func (c *Client) SetAppVersion(version string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -240,7 +246,7 @@ func (c *Client) SetAppVersion(version string) {
 	}
 }
 
-// GetAppVersion возвращает текущую версию веб-клиента MAX.
+// GetAppVersion returns the MAX web client version reported in the handshake.
 func (c *Client) GetAppVersion() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -250,6 +256,7 @@ func (c *Client) GetAppVersion() string {
 	return c.appVersion
 }
 
+// OnPacket registers a handler for incoming packets and returns an unregister function.
 func (c *Client) OnPacket(handler PacketHandler) func() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -264,6 +271,7 @@ func (c *Client) OnPacket(handler PacketHandler) func() {
 	}
 }
 
+// Connect opens the WebSocket connection, sends the initial handshake, and authenticates if a token is set.
 func (c *Client) Connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -393,7 +401,7 @@ func (c *Client) connectInternal(ctx context.Context) error {
 	return nil
 }
 
-// Reconnect принудительно переподключает WebSocket и переавторизуется.
+// Reconnect forces a WebSocket reconnect and re-authenticates with the saved token.
 func (c *Client) Reconnect() error {
 	c.reconnectMu.Lock()
 	defer c.reconnectMu.Unlock()
@@ -453,10 +461,12 @@ func (c *Client) reconnectLocked(ctx context.Context, skipIfConnected bool) erro
 	return nil
 }
 
+// EnsureConnected reconnects if the WebSocket connection is currently offline.
 func (c *Client) EnsureConnected() error {
 	return c.EnsureConnectedContext(c.lifecycleContext(nil))
 }
 
+// EnsureConnectedContext reconnects using ctx if the WebSocket connection is currently offline.
 func (c *Client) EnsureConnectedContext(ctx context.Context) error {
 	if c.IsConnected() {
 		return nil
@@ -465,7 +475,7 @@ func (c *Client) EnsureConnectedContext(ctx context.Context) error {
 	return c.reconnectIfDisconnected(c.lifecycleContext(ctx))
 }
 
-// EnsureReady гарантирует активное WebSocket-соединение и завершенную авторизацию по токену (если токен задан).
+// EnsureReady ensures the WebSocket is connected and token authentication has completed (when a token is set).
 func (c *Client) EnsureReady(ctx context.Context) error {
 	ctx = c.lifecycleContext(ctx)
 	if !c.IsConnected() {
@@ -503,6 +513,7 @@ func (c *Client) EnsureReady(ctx context.Context) error {
 	}
 }
 
+// SendPacket encodes and sends a protocol packet without waiting for a response.
 func (c *Client) SendPacket(cmd uint8, opcode int16, payload interface{}) error {
 	_, err := c.SendPacketGetSeq(cmd, opcode, payload)
 	return err
@@ -519,8 +530,9 @@ func isPreAuthOpcode(opcode int16) bool {
 	}
 }
 
+// SendPacketGetSeq encodes and sends a protocol packet and returns its assigned sequence number.
 func (c *Client) SendPacketGetSeq(cmd uint8, opcode int16, payload interface{}) (int16, error) {
-	// Избегаем рекурсии при отправке InitHandshake/Login/ответов на ping внутри reconnect
+	// Avoid re-entering reconnect during InitHandshake, Login, or ping replies.
 	if !c.IsConnected() && opcode != OpcodeInit && cmd == 0 {
 		if err := c.EnsureConnected(); err != nil {
 			return 0, fmt.Errorf("websocket auto-reconnect failed: %w", err)
@@ -557,7 +569,7 @@ func (c *Client) SendPacketGetSeq(cmd uint8, opcode int16, payload interface{}) 
 	return seq, nil
 }
 
-// SendPacketWithResponse отправляет запрос и ждет ответа от сервера MAX с соответствующим Seq (неэксклюзивно).
+// SendPacketWithResponse sends a request and waits for the matching Seq response without suppressing PacketHandlers.
 func (c *Client) SendPacketWithResponse(ctx context.Context, cmd uint8, opcode int16, payload interface{}) (*Packet, error) {
 	ctx = c.lifecycleContext(ctx)
 	if err := c.EnsureReady(ctx); err != nil {
@@ -566,7 +578,7 @@ func (c *Client) SendPacketWithResponse(ctx context.Context, cmd uint8, opcode i
 	return c.sendRawPacketWithResponse(ctx, nil, cmd, opcode, payload, false)
 }
 
-// SendPacketExclusive отправляет запрос и эксклюзивно перехватывает ответ Cmd=1/Cmd=3 с тем же Seq до общих PacketHandler.
+// SendPacketExclusive sends a request and exclusively intercepts the matching Cmd=1/Cmd=3 response before PacketHandlers.
 func (c *Client) SendPacketExclusive(ctx context.Context, cmd uint8, opcode int16, payload interface{}) (*Packet, error) {
 	ctx = c.lifecycleContext(ctx)
 	if err := c.EnsureReady(ctx); err != nil {
@@ -697,7 +709,7 @@ func (c *Client) triggerAutoReconnect() {
 	c.mu.Unlock()
 
 	if !atomic.CompareAndSwapInt32(&c.isReconnecting, 0, 1) {
-		return // Уже выполняется цикл переподключения
+		return
 	}
 
 	go func() {
@@ -784,7 +796,6 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, closedCh ch
 				return
 			}
 
-			// Продлеваем дедлайн чтения на 75 секунд при получении любых входящих пакетов
 			_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 
 			pkt, err := DecodePacket(data)
@@ -795,18 +806,18 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, closedCh ch
 
 			log.Printf("[MAX WS RECV] Cmd=%d Seq=%d Opcode=%d Flags=%d Payload=%+v", pkt.Cmd, pkt.Seq, pkt.Opcode, pkt.Flags, pkt.Payload)
 
-			// Автоматический ответ на Ping серверных запросов (Opcode = 1)
+			// Reply to server ping requests (Opcode 1).
 			if pkt.Cmd == 0 && pkt.Opcode == 1 {
 				_ = c.SendPacket(1, 1, nil)
 				continue
 			}
 
-			// Фиксируем готовность авторизации по токену, даже если она была запущена вручную через SendAuth
+			// Mark token auth ready even when triggered manually via SendAuth.
 			if pkt.Cmd == 1 && pkt.Opcode == OpcodeLoginToken {
 				c.markCurrentAuthReady()
 			}
 
-			// Сохраняем событие готовности файла/видео (Opcode 136), чтобы WaitForFileReady сработал даже при раннем пакете
+			// Buffer file/video readiness pushes (Opcode 136) so WaitForFileReady handles early arrivals.
 			if pkt.Opcode == 136 {
 				if payloadMap, ok := pkt.Payload.(map[string]interface{}); ok {
 					fID := parseExtInt64(payloadMap["fileId"])
@@ -819,7 +830,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, closedCh ch
 				}
 			}
 
-			// Проверяем эксклюзивного ожидающего по Seq до передачи в общие хендлеры
+			// Deliver to an exclusive Seq waiter before dispatching to shared handlers.
 			if pkt.Cmd == 1 || pkt.Cmd == 3 {
 				c.mu.Lock()
 				exCh, hasExclusive := c.exclusiveWaiters[pkt.Seq]
@@ -850,6 +861,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, closedCh ch
 	}
 }
 
+// Close shuts down the WebSocket connection and disables automatic reconnection.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.isClosed = true

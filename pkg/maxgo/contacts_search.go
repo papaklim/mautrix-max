@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// GetContacts синхронно запрашивает профили контактов по Opcode 32, ожидая ответ по Seq.
-// Использует неэксклюзивный SendPacketWithResponse, чтобы общий обработчик Opcode 32 также обновил кэш и БД.
+// GetContacts synchronously requests contact profiles (Opcode 32), correlating the response by Seq.
+// Uses non-exclusive SendPacketWithResponse so shared Opcode 32 handlers can also update caches and storage.
 func (c *Client) GetContacts(ctx context.Context, contactIDs []int64) ([]map[string]interface{}, error) {
 	if len(contactIDs) == 0 {
 		return nil, nil
@@ -35,7 +35,7 @@ func (c *Client) GetContacts(ctx context.Context, contactIDs []int64) ([]map[str
 	return res, nil
 }
 
-// SearchByPhone выполняет поиск пользователя по номеру телефона (Opcode 46).
+// SearchByPhone searches for a user by phone number (Opcode 46).
 func (c *Client) SearchByPhone(phone string) error {
 	if !strings.HasPrefix(phone, "+") {
 		phone = "+" + phone
@@ -43,7 +43,7 @@ func (c *Client) SearchByPhone(phone string) error {
 	payload := map[string]interface{}{
 		"phone": phone,
 	}
-	log.Printf(" [MAX SearchByPhone] Searching phone=%s (Opcode %d)", phone, OpcodeSearchByPhone)
+	log.Printf("[MAX SearchByPhone] Searching phone=%s (Opcode %d)", phone, OpcodeSearchByPhone)
 	return c.SendPacket(0, OpcodeSearchByPhone, payload)
 }
 
@@ -95,7 +95,7 @@ func parseExtString(v interface{}) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// SearchGlobal выполняет глобальный поиск публичных каналов, чатов и контактов в MAX (Opcode 60).
+// SearchGlobal performs a global search across public channels, chats, and contacts (Opcode 60).
 func (c *Client) SearchGlobal(ctx context.Context, query string, count int) ([]GlobalSearchResultItem, error) {
 	if count <= 0 {
 		count = 40
@@ -164,7 +164,7 @@ func (c *Client) SearchGlobal(ctx context.Context, query string, count int) ([]G
 	return items, nil
 }
 
-// GetChannelSuggestions запрашивает список рекомендованных каналов в MAX (Opcode 300 с folderId: "chat.channel.folder").
+// GetChannelSuggestions fetches recommended channels (Opcode 300 with folderId "chat.channel.folder").
 func (c *Client) GetChannelSuggestions(ctx context.Context) ([]GlobalSearchChat, error) {
 	payload := FolderChatsSuggestionPayload{
 		FolderID:    "chat.channel.folder",

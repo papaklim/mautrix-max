@@ -48,7 +48,6 @@ func TestEncodeDecodePacket(t *testing.T) {
 }
 
 func TestCustomLZ4Decompress(t *testing.T) {
-	// Базовый тест вызова декомпрессора
 	src := []byte{0x10, 0x48, 0x65, 0x6c, 0x6c, 0x6f}
 	uncompressedSize := 10
 	dst, err := decompressCustomLZ4(src, uncompressedSize)

@@ -26,21 +26,17 @@ var defaultBotAvatarBytes []byte
 var (
 	as          *appservice.AppService
 	isDebugMode = os.Getenv("DEBUG") == "true" || os.Getenv("LOG_LEVEL") == "debug"
-	// sentCIDs хранит CID пакетов, отправленных нами в MAX.
-	// Когда MAX возвращает эхо с тем же CID — мы создаём портал, но не дублируем текст в Matrix.
+	// sentCIDs tracks client message IDs sent by the bridge so MAX echoes don't duplicate text in Matrix.
 	sentCIDs = cache.NewTTLCache[int64, bool](10000, 15*time.Minute)
-	// processedMsgIDs предотвращает дублирование сообщений при backfill.
+	// processedMsgIDs deduplicates messages during backfill.
 	processedMsgIDs = cache.NewTTLCache[string, bool](50000, 24*time.Hour)
 	lastEditedTexts = cache.NewTTLCache[int64, string](20000, 24*time.Hour)
 	sentPhotoTokens = cache.NewTTLCache[string, bool](5000, 15*time.Minute)
 	sentFileTokens  = cache.NewTTLCache[string, bool](5000, 15*time.Minute)
-	// contactNames: chatID (int64) -> имя контакта (string)
+	// contactNames maps chatID/userID (int64) -> display name.
 	contactNames sync.Map
-	// chatToUserID: dialog chatID (int64) -> реальный account userID (int64) из message.sender.
-	// ВАЖНО: в MAX chatId (ID диалога) ≠ userId (ID аккаунта собеседника).
-	// chatId из Opcode 128 — это ID диалога.
-	// message.sender из входящего сообщения — это настоящий userID контакта.
-	// Только userID подходит для запросов Opcode 32 (GetContacts).
+	// chatToUserID maps dialog chatID (int64) -> peer account userID (int64) from message.sender.
+	// In MAX, dialog chatId differs from peer userId; only userId is valid for Opcode 32 (GetContacts).
 	chatToUserID sync.Map
 	botClient    *mautrix.Client
 )
@@ -51,7 +47,7 @@ func debugLog(format string, v ...any) {
 	}
 }
 
-// getKnownContactTitleForUser возвращает имя контакта для конкретного пользователя u
+// getKnownContactTitleForUser returns a cached contact or chat title for user u.
 func getKnownContactTitleForUser(u *User, chatID int64) (string, bool) {
 	if u != nil {
 		if title := u.GetPortalTitle(chatID); title != "" && !strings.HasPrefix(title, "Пользователь ") && !strings.HasPrefix(title, "Чат ") {
@@ -63,7 +59,7 @@ func getKnownContactTitleForUser(u *User, chatID int64) (string, bool) {
 			}
 		}
 
-		// Вычисляем partnerID для 1-on-1 диалога строго по сессии u
+		// Resolve partnerID for a 1-on-1 dialog strictly within session u.
 		var partnerID int64
 		if mappedUID, ok := u.ChatToUserID.Load(chatID); ok {
 			if uid, okUID := mappedUID.(int64); okUID && uid > 0 {
@@ -89,7 +85,7 @@ func getKnownContactTitleForUser(u *User, chatID int64) (string, bool) {
 		}
 	}
 
-	// Поиск прямого контакта по chatID (публичные каналы/боты или direct UID)
+	// Direct lookup by chatID (channels, bots, or direct UIDs).
 	if name, ok := contactNames.Load(chatID); ok && name.(string) != "" {
 		if !strings.HasPrefix(name.(string), "Пользователь ") {
 			return name.(string), true
@@ -112,7 +108,7 @@ func getKnownContactTitleForUser(u *User, chatID int64) (string, bool) {
 	return "", false
 }
 
-// getContactTitleForUser возвращает имя контакта для пользователя с корректным fallback
+// getContactTitleForUser returns the contact or chat title for u, falling back to a localized label.
 func getContactTitleForUser(u *User, chatID int64) string {
 	if name, ok := getKnownContactTitleForUser(u, chatID); ok && name != "" {
 		return name
@@ -129,7 +125,7 @@ func getContactTitleForUser(u *User, chatID int64) string {
 	return fmt.Sprintf("Чат %d", -chatID)
 }
 
-// getKnownContactTitle возвращает имя контакта из глобального кэша без подмешивания чужих сессий
+// getKnownContactTitle looks up a contact title from the global cache without mixing other user sessions.
 func getKnownContactTitle(chatID int64) (string, bool) {
 	if uidVal, ok := chatToUserID.Load(chatID); ok {
 		if uid, ok := uidVal.(int64); ok && uid != 0 {
@@ -167,7 +163,7 @@ func getKnownContactTitle(chatID int64) (string, bool) {
 	return "", false
 }
 
-// getContactTitle возвращает имя контакта из кэша или по умолчанию — "Пользователь {ID}" / "Чат {ID}"
+// getContactTitle returns the cached contact title or a fallback user/chat label.
 func getContactTitle(chatID int64) string {
 	if name, ok := getKnownContactTitle(chatID); ok {
 		return name
@@ -253,12 +249,12 @@ func getOrRegisterDynamicDeviceID(ctx context.Context, cli *mautrix.Client) id.D
 	return id.DeviceID("MAX_BRIDGE_BOT")
 }
 
-// generateMaxDeviceID генерирует новый UUID v4 для MAX.
+// generateMaxDeviceID generates a new UUID v4 string for MAX device registration.
 func generateMaxDeviceID() string {
 	var buf [16]byte
 	_, err := rand.Read(buf[:])
 	if err != nil {
-		// В случае временной недоступности криптографической энтропии используем time-based PRNG
+		// Fall back to time-seeded PRNG if crypto/rand is unavailable.
 		r := mrand.New(mrand.NewSource(time.Now().UnixNano()))
 		_, _ = r.Read(buf[:])
 	}
@@ -274,9 +270,9 @@ func ensureDeviceRegistered(ctx context.Context, cli *mautrix.Client, deviceID i
 		DisplayName: fmt.Sprintf("%s Device", BotDisplayName),
 	})
 	if err != nil {
-		log.Printf(" [Device Registration Info] %v", err)
+		log.Printf("[Device Registration Info] %v", err)
 	} else {
-		log.Printf(" [Device Registered] Successfully ensured DeviceID='%s' on Synapse!", deviceID)
+		log.Printf("[Device Registered] Successfully ensured DeviceID='%s' on Synapse!", deviceID)
 	}
 }
 
@@ -288,7 +284,7 @@ func ensureBotProfile(ctx context.Context, cli *mautrix.Client) {
 		if err == nil && prof != nil && !prof.AvatarURL.IsEmpty() {
 			BotAvatarMXC = string(prof.AvatarURL.CUString())
 			avMXC = BotAvatarMXC
-			log.Printf(" [Bot Profile] Loaded existing bot avatar from Synapse: %s", BotAvatarMXC)
+			log.Printf("[Bot Profile] Loaded existing bot avatar from Synapse: %s", BotAvatarMXC)
 		} else if len(defaultBotAvatarBytes) > 0 {
 			resp, errUpload := cli.UploadMedia(ctx, mautrix.ReqUploadMedia{
 				Content:       bytes.NewReader(defaultBotAvatarBytes),
@@ -299,7 +295,7 @@ func ensureBotProfile(ctx context.Context, cli *mautrix.Client) {
 			if errUpload == nil && resp != nil && !resp.ContentURI.IsEmpty() {
 				BotAvatarMXC = string(resp.ContentURI.CUString())
 				avMXC = BotAvatarMXC
-				log.Printf(" [Bot Profile] Uploaded embedded bot avatar to Synapse: %s", BotAvatarMXC)
+				log.Printf("[Bot Profile] Uploaded embedded bot avatar to Synapse: %s", BotAvatarMXC)
 			}
 		}
 	}
@@ -309,7 +305,7 @@ func ensureBotProfile(ctx context.Context, cli *mautrix.Client) {
 			_ = cli.SetAvatarURL(ctx, parsedURI)
 		}
 	}
-	log.Printf(" [Bot Profile Updated] Name='%s', Avatar='%s'", BotDisplayName, avMXC)
+	log.Printf("[Bot Profile Updated] Name='%s', Avatar='%s'", BotDisplayName, avMXC)
 }
 
 func autoJoinAllInvitedRooms(ctx context.Context) {
@@ -346,7 +342,7 @@ func autoJoinAllInvitedRooms(ctx context.Context) {
 	}
 }
 
-// SetDebugMode включает или отключает подробное отладочное логирование в пакете bridge.
+// SetDebugMode enables or disables verbose debug logging in the bridge package.
 func SetDebugMode(enabled bool) {
 	isDebugMode = enabled
 }

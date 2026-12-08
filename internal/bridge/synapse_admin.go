@@ -120,8 +120,7 @@ func cleanSinglePortalRoom(ctx context.Context, roomID id.RoomID, chatID int64, 
 	_, _ = as.BotIntent().KickUser(ctx, roomID, &mautrix.ReqKickUser{UserID: userMXID, Reason: "Удаление портала"})
 	_, _ = as.BotIntent().LeaveRoom(ctx, roomID)
 
-	// Не вызываем немедленный hard purge, чтобы клиенты Matrix (Element X) штатно получали статус leave через sync.
-	// Комната остается покинутой, а Synapse room.py гарантирует корректный ответ 200 OK при выходе.
+	// Avoid immediate hard-purge so Matrix clients receive the leave state cleanly via sync.
 }
 
 func redactRoomMessages(ctx context.Context, roomID id.RoomID, limit int) (int, error) {
@@ -164,7 +163,7 @@ func redactRoomMessages(ctx context.Context, roomID id.RoomID, limit int) (int, 
 
 		if len(toRedact) > 0 {
 			var wg sync.WaitGroup
-			sem := make(chan struct{}, 15) // до 15 параллельных запросов удаления к Synapse
+			sem := make(chan struct{}, 15) // Limit concurrent Synapse redaction requests.
 			for _, evID := range toRedact {
 				if redactedCount >= limit {
 					break

@@ -28,7 +28,7 @@ var (
 	toDeviceKeyCh        = make(chan struct{})
 	seenMatrixEventsMu   sync.Mutex
 	seenMatrixEvents     = make(map[id.EventID]time.Time)
-	selfRelayedEventIDs  sync.Map // map[id.EventID]bool — события моста для эхо-сообщений из веб-клиента MAX
+	selfRelayedEventIDs  sync.Map // id.EventID -> bool (bridge-relayed echo events from MAX web client)
 	lastVerifRequestTime sync.Map // map[string]time.Time
 )
 
@@ -75,14 +75,14 @@ func hasRelayedMarker(evt *event.Event) bool {
 }
 
 func startMatrixEventProcessors(ctx context.Context) {
-	// 1. Обработка ToDevice-событий (ключи комнат Megolm, зашифрованные Olm-сообщения)
+	// Process to-device events (Megolm room keys, Olm-encrypted events).
 	go func() {
 		log.Printf("[AS Processor] Listening on as.ToDeviceEvents channel...")
 		for evt := range as.ToDeviceEvents {
 			if cryptoHelper != nil && cryptoHelper.Machine() != nil {
 				rawBytes, _ := json.Marshal(evt.Content.Raw)
 				debugLog("[ToDevice Key Recv] Type=%s, Sender=%s, Content=%s", evt.Type.Type, evt.Sender, string(rawBytes))
-				// Сбрасываем кэшированный Parsed перед ParseRaw, чтобы избежать ошибки "content is already parsed"
+				// Reset cached Parsed before ParseRaw to avoid "content is already parsed" errors.
 				evt.Content.Parsed = nil
 				var parseErr error
 				switch evt.Type.Type {
@@ -136,7 +136,7 @@ func startMatrixEventProcessors(ctx context.Context) {
 					}, "")
 				}
 
-				// Широковещательно пробуждаем горутины, ожидающие прибытия ключей сессии по to-device
+				// Wake goroutines waiting for session keys via to-device events.
 				switch evt.Type.Type {
 				case event.ToDeviceEncrypted.Type,
 					event.ToDeviceRoomKey.Type,
@@ -152,7 +152,7 @@ func startMatrixEventProcessors(ctx context.Context) {
 		}
 	}()
 
-	// 2. Обработка событий таймлайна комнаты и временных событий
+	// Process room timeline and ephemeral events.
 	go func() {
 		log.Printf("[AS Processor] Listening on as.Events channel...")
 		for evt := range as.Events {
@@ -163,22 +163,20 @@ func startMatrixEventProcessors(ctx context.Context) {
 func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 	botMXID := string(as.BotMXID())
 
-	// Игнорируем события от самого бота И от ghost-пользователей
-	// (ghost отправляет m.room.encrypted → router не должен пересылать это в MAX)
+	// Ignore events from the bridge bot and virtual ghost users to prevent relay loops.
 	if string(evt.Sender) == botMXID {
 		return
 	}
-	// Ghost'ы: @max_<chatID>:domain — события от них не ретранслируем
 	if strings.HasPrefix(string(evt.Sender), "@max_") && strings.Contains(string(evt.Sender), ":"+as.HomeserverDomain) {
 		return
 	}
 
-	// Дедупликация повторной доставки Matrix-события по EventID (в пределах TTL)
+	// Deduplicate Matrix event redeliveries by EventID within TTL.
 	if markMatrixEventSeen(evt.ID) {
 		return
 	}
 
-	// Игнорируем события, созданные самим мостом (маркер net.mautrix.max.relayed или fast-path selfRelayedEventIDs)
+	// Ignore events relayed by the bridge itself.
 	if _, isRelayed := selfRelayedEventIDs.LoadAndDelete(evt.ID); isRelayed || hasRelayedMarker(evt) {
 		log.Printf("[Relay Loop Filter] Skipped event %s (relayed by bridge)", evt.ID)
 		return
@@ -194,7 +192,7 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 
-	// 1. Обработка эфемерных событий (m.receipt, m.typing), у которых evt.Sender пустой
+	// Handle ephemeral events (m.receipt, m.typing) which have no evt.Sender.
 	if evt.Type.Type == event.EphemeralEventReceipt.Type || evt.Type.Type == "m.receipt" {
 		targetChatID, ok := findChatIDForRoom(evt.RoomID)
 		if ok && targetChatID != 0 {
@@ -223,7 +221,6 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 
-	// Проверка прав пользователя в Matrix для обычных событий
 	if !HasPermission(evt.Sender, PermissionUser) {
 		return
 	}
@@ -260,7 +257,7 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 			targetChatID = portal.ChatID
 			hasChat = true
 		} else {
-			// Проверяем, является ли комната персональным диалогом (1-on-1 DM) между пользователем и ботом
+			// Check whether the room is a 1-on-1 DM between the user and the bridge bot.
 			members, errMem := as.BotIntent().JoinedMembers(ctx, evt.RoomID)
 			isDirectChat := false
 			if errMem == nil && members != nil {
@@ -554,7 +551,7 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 					var ef attachment.EncryptedFile
 					if err := json.Unmarshal(fileBytes, &ef); err == nil {
 						encFile = &ef
-						log.Printf(" [Raw Evt Parse] Extracted EncryptedFile from raw content map: URL=%s", mxcURL)
+						log.Printf("[Raw Evt Parse] Extracted EncryptedFile from raw content map: URL=%s", mxcURL)
 					}
 				}
 			}
@@ -569,7 +566,7 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 		}
 	}
 
-	// Управляющие и служебные команды работают ТОЛЬКО в контрольной комнате/диалоге с ботом (!hasChat)
+	// Control commands without a '!' prefix only run in the user's control room/DM (!hasChat).
 	if isControlRoom && !hasChat {
 		if isImage && IsWaitingForRegistrationAvatar(evt.Sender) {
 			go func(sender id.UserID, mediaURI id.ContentURIString, ef *attachment.EncryptedFile, rID id.RoomID) {
@@ -613,9 +610,8 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 		isAuthed := user.IsAuthed
 		user.mu.RUnlock()
 
-		// Если пользователь Matrix не авторизован в MAX:
-		// 1. Немедленно удаляем его сообщение из портальной комнаты через RedactEvent, чтобы комната оставалась чистой.
-		// 2. Отправляем системное уведомление СТРОГО в его личный диалог с ботом (DM).
+		// If the Matrix user is not logged in to MAX, redact the unsent portal message
+		// and notify them in their control DM.
 		if !isAuthed {
 			if evt.ID != "" && evt.RoomID != "" && as != nil {
 				_, _ = as.BotIntent().RedactEvent(ctx, evt.RoomID, evt.ID, mautrix.ReqRedact{
@@ -685,10 +681,8 @@ func handleOutgoingMatrixReadReceipt(ctx context.Context, user *User, roomID id.
 		return
 	}
 
-	// Попытка сопоставить eventID с ID сообщения в MAX
 	maxMsgID := getMaxMsgIDForEventID(eventID)
-	// Если eventID указывает на служебное событие Matrix (m.room.member и др.),
-	// используем последнее известное входящее сообщение MAX в этой комнате
+	// If eventID points to a non-message Matrix event (e.g. m.room.member), fall back to the latest MAX message in the room.
 	if maxMsgID == 0 && user != nil {
 		user.mu.RLock()
 		maxMsgID = user.PortalLastMsgID[targetChatID]
@@ -700,7 +694,7 @@ func handleOutgoingMatrixReadReceipt(ctx context.Context, user *User, roomID id.
 		}
 	}
 	if maxMsgID == 0 {
-		return // Сообщений в чате нет
+		return
 	}
 
 	err := client.ReadMessage(targetChatID, maxMsgID)

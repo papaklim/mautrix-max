@@ -6,8 +6,6 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// ----------------- Message Mapping Methods -----------------
-
 func (d *Database) SaveMessageMapping(maxMsgID int64, roomID id.RoomID, matrixEventID id.EventID, chatID int64, senderMXID id.UserID) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

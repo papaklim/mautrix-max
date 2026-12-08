@@ -40,7 +40,7 @@ func handlePortalCommands(c *commandContext) bool {
 			return true
 		}
 
-		// Вычисляем настоящий 1-on-1 DialogID по математической формуле MAX: DialogID = ViewerID ^ ContactID
+		// Compute 1-on-1 DialogID via MAX XOR formula: DialogID = ViewerID ^ ContactID.
 		dialogID := viewerID ^ pending.ContactID
 
 		chatToUserID.Store(dialogID, pending.ContactID)
@@ -680,10 +680,10 @@ func handlePortalCommands(c *commandContext) bool {
 					_ = getChannelGhostIntent(ctx, cID, title, "")
 				}
 
-				// Синхронизируем закрепленное сообщение ДО загрузки истории
+				// Sync pinned message before backfilling history.
 				syncChatPinnedMessage(ctx, u, cID, portalRoom, nil)
 
-				// Автоматически подгружаем сообщения истории при создании комнаты
+				// Automatically backfill initial history when creating a room.
 				historyCount := AppConfig.Sync.InitialHistoryCount
 				if historyCount <= 0 {
 					historyCount = 10
@@ -930,7 +930,7 @@ func handleDialogCommand(ctx context.Context, u *User, roomID id.RoomID, arg str
 	}
 
 	ghostIntent := as.Intent(getGhostMXID(targetContactID))
-	// 1. Подготавливаем профиль госта ДО создания комнаты
+	// Prepare ghost profile before creating the portal room.
 	prepareGhostProfile(ctx, ghostIntent, targetContactID)
 
 	realName, avatarURL := resolveContactProfile(ctx, targetContactID)

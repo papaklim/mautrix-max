@@ -14,7 +14,7 @@ import (
 
 type presenceEntry struct {
 	status     int64     // 1 = Online, 2 = Offline
-	seen       time.Time // время последнего визита
+	seen       time.Time // Last seen timestamp
 	lastUpdate time.Time
 }
 
@@ -78,8 +78,7 @@ func getContactOnlineStatus(targetUID int64) (isOnline bool, lastSeenStr string,
 	if entry == nil {
 		return false, "", false
 	}
-	// Если статус 1 (В сети), проверяем давность активности.
-	// Считаем пользователя онлайн в течение 5 минут с момента последнего подтверждения активности
+	// Consider status=1 online for up to 5 minutes since last confirmed activity.
 	if entry.status == 1 {
 		if !entry.lastUpdate.IsZero() && time.Since(entry.lastUpdate) > 5*time.Minute {
 			if !entry.seen.IsZero() {
@@ -113,12 +112,11 @@ func formatOnlineStatusMessage(targetUID int64, contactTitle string, isDirectCha
 	return fmt.Sprintf("%s: %s", contactTitle, statusPart)
 }
 
-// isDirectContactUser проверяет, является ли targetUID собеседником одного из активных личных диалогов пользователя
+// isDirectContactUser reports whether targetUID is the peer of an active 1-on-1 dialog for u.
 func isDirectContactUser(u *User, targetUID int64) bool {
 	if targetUID <= 0 || u == nil {
 		return false
 	}
-	// 1. Проверяем сопоставление ChatToUserID в памяти
 	var directChatID int64
 	u.ChatToUserID.Range(func(key, val interface{}) bool {
 		if uid, ok := val.(int64); ok && uid == targetUID {
@@ -137,7 +135,7 @@ func isDirectContactUser(u *User, targetUID int64) bool {
 			return true
 		}
 	}
-	// 2. Проверяем формулу XOR протокола MAX: ChatID = ViewerID ^ TargetUID
+	// Check MAX XOR dialog ID formula: ChatID = ViewerID ^ TargetUID.
 	if u.MaxViewerID != 0 {
 		xorChatID := u.MaxViewerID ^ targetUID
 		if xorChatID != 0 && !isSavedMessagesChatIDForUser(u, xorChatID) && !isMaxSystemBotChatIDForUser(u, xorChatID) {
@@ -150,7 +148,6 @@ func isDirectContactUser(u *User, targetUID int64) bool {
 			}
 		}
 	}
-	// 3. Проверяем базу данных порталов
 	if globalDB != nil {
 		allPortals, err := globalDB.GetAllPortals()
 		if err == nil {
@@ -170,7 +167,7 @@ func isDirectContactUser(u *User, targetUID int64) bool {
 	return false
 }
 
-// isAnyUserDirectContact проверяет, принадлежит ли targetUID активному личному диалогу любого авторизованного пользователя
+// isAnyUserDirectContact reports whether targetUID belongs to any active user's 1-on-1 dialog.
 func isAnyUserDirectContact(targetUID int64) bool {
 	if targetUID <= 0 {
 		return false
@@ -200,7 +197,7 @@ func isAnyUserDirectContact(targetUID int64) bool {
 	return false
 }
 
-// recordContactActivity обновляет присутствие контакта при любой активности (входящее сообщение, набор текста, реакция).
+// recordContactActivity refreshes a contact's online presence on incoming messages, typing, or reactions.
 func recordContactActivity(targetUID int64) {
 	if targetUID <= 0 {
 		return
@@ -228,9 +225,9 @@ func recordContactActivity(targetUID int64) {
 	}(targetUID)
 }
 
-// handleOpcodePresence обрабатывает обновления онлайна (Opcode 132 — NOTIF_PRESENCE).
-// 1. Транслирует статус присутствия контакта (online/offline) в Matrix через ghost.Client.SetPresence.
-// 2. Когда собеседник выходит в онлайн, фокусирует чат (Opcode 49) для подписки на события набора текста.
+// handleOpcodePresence handles MAX online/offline push notifications (Opcode 132).
+// It relays presence to Matrix via ghost.Client.SetPresence and focuses the chat (Opcode 49)
+// when a peer comes online to subscribe to typing indicators.
 func handleOpcodePresence(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
 	if !ok {
@@ -245,12 +242,12 @@ func handleOpcodePresence(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	if u != nil && u.MaxViewerID != 0 {
 		myViewerID = u.MaxViewerID
 	}
-	// Не транслируем статус для владельца аккаунта (управляется его Matrix-клиентом)
+	// Do not relay presence for the account owner (managed by their Matrix client).
 	if myViewerID != 0 && userID == myViewerID {
 		return
 	}
 
-	// Фильтруем пользователей: обрабатываем присутствие ТОЛЬКО для собеседников активных личных диалогов
+	// Only relay presence for peers of active 1-on-1 dialogs.
 	if !isAnyUserDirectContact(userID) {
 		return
 	}
@@ -273,8 +270,7 @@ func handleOpcodePresence(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		return
 	}
 
-	// Дебаунс: повторный одинаковый статус фильтруется с интервалом 30 секунд.
-	// Смена статуса (online <-> offline) отправляется немедленно.
+	// Debounce repeated identical presence states for 30s; transmit state transitions immediately.
 	now := time.Now()
 	if val, ok := ghostPresenceCache.Load(userID); ok {
 		entry := val.(*presenceEntry)
@@ -297,7 +293,7 @@ func handleOpcodePresence(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		_ = globalDB.SaveContactPresence(userID, status, seenTime, now)
 	}
 
-	// 1. Асинхронно устанавливаем присутствие в Matrix через ghost-пользователя контакта
+	// Update Matrix presence asynchronously via the contact's ghost user.
 	go func(targetUID int64, targetStatus int64, targetSeen time.Time) {
 		pCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -328,7 +324,7 @@ func handleOpcodePresence(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 	}(userID, status, seenTime)
 
-	// 2. Если собеседник выходит в онлайн, фокусируем чат (Opcode 49) для подписки на typing-события
+	// Focus the chat (Opcode 49) when the peer comes online to receive typing events.
 	if status == 1 {
 		var targetChatID int64
 		if u != nil {

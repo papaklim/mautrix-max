@@ -57,11 +57,13 @@ func (c *Client) sendInitHandshakeSync(ctx context.Context, conn *websocket.Conn
 	return err
 }
 
+// SendInitHandshake sends the initial client metadata handshake (Opcode 6).
 func (c *Client) SendInitHandshake() error {
 	payload := c.buildInitHandshakePayload()
 	return c.SendPacket(0, OpcodeInit, payload)
 }
 
+// RequestCaptchaLink requests a captcha verification link for the given phone number.
 func (c *Client) RequestCaptchaLink(phone string) error {
 	if !strings.HasPrefix(phone, "+") {
 		phone = "+" + phone
@@ -74,6 +76,7 @@ func (c *Client) RequestCaptchaLink(phone string) error {
 	return c.SendPacket(0, OpcodeAuth, payload)
 }
 
+// SMSRequestPayload is the request payload for starting SMS authentication (Opcode 17).
 type SMSRequestPayload struct {
 	Mode  []byte `msgpack:"mode,omitempty"`
 	Type  string `msgpack:"type"`
@@ -81,6 +84,7 @@ type SMSRequestPayload struct {
 	Token string `msgpack:"token,omitempty"`
 }
 
+// RequestSMS requests an SMS verification code for phone using an optional captcha token (Opcode 17).
 func (c *Client) RequestSMS(phone string, captchaToken string) error {
 	if !strings.HasPrefix(phone, "+") {
 		phone = "+" + phone
@@ -95,6 +99,7 @@ func (c *Client) RequestSMS(phone string, captchaToken string) error {
 	return c.SendPacket(0, OpcodeRequestSMS, payload)
 }
 
+// VerifySMS submits the SMS verification code against the login session token (Opcode 18).
 func (c *Client) VerifySMS(token string, code string) error {
 	payload := VerifySMSPayload{
 		Token:         token,
@@ -104,8 +109,7 @@ func (c *Client) VerifySMS(token string, code string) error {
 	return c.SendPacket(0, OpcodeVerifySMS, payload)
 }
 
-// SendAuth отправляет Opcode 19 (login by token) с cmd=0 и ожидает подтверждения авторизации.
-// Из анализа трафика web.max.ru: клиент всегда использует cmd=0 для исходящих запросов.
+// SendAuth authenticates the WebSocket session using a login token (Opcode 19) and waits for confirmation.
 func (c *Client) SendAuth(token string) error {
 	readyCh := make(chan struct{})
 	c.mu.Lock()
@@ -153,6 +157,7 @@ func (c *Client) SendAuth(token string) error {
 	return nil
 }
 
+// SendSessionAuth authenticates the session using token. It is an alias for SendAuth.
 func (c *Client) SendSessionAuth(token string) error {
 	return c.SendAuth(token)
 }

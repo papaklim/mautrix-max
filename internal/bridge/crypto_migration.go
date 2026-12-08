@@ -16,14 +16,13 @@ type cryptoTableDef struct {
 	cols []string
 }
 
-// migrateCryptoSQLiteToPostgres переносит все E2EE криптосессии и ключи из SQLite crypto.db в PostgreSQL.
-// Если в PostgreSQL уже есть аккаунт или файл crypto.db отсутствует, миграция безопасно пропускается.
+// migrateCryptoSQLiteToPostgres migrates E2EE crypto sessions and keys from SQLite crypto.db to PostgreSQL.
+// It is a no-op if PostgreSQL already contains an account or crypto.db does not exist.
 func migrateCryptoSQLiteToPostgres(ctx context.Context, sqlitePath string, pgDB *sql.DB) error {
 	if _, err := os.Stat(sqlitePath); os.IsNotExist(err) {
 		return nil
 	}
 
-	// Проверяем, есть ли уже аккаунт в PostgreSQL
 	var accCount int
 	err := pgDB.QueryRowContext(ctx, "SELECT count(*) FROM crypto_account").Scan(&accCount)
 	if err == nil && accCount > 0 {

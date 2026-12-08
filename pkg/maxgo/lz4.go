@@ -9,9 +9,9 @@ import (
 	"github.com/pierrec/lz4/v4"
 )
 
-// DecompressLZ4 распаковывает сжатый LZ4 блок.
-// MAX использует LZ4 Block формат; размер несжатых данных не передаётся явно.
-// Стратегия: пробуем буферы нарастающего размера (2x, 4x, 8x, 16x, 32x) пока не успешно.
+// DecompressLZ4 decompresses a raw LZ4 block payload.
+// Because MAX omits the exact uncompressed size, growing output buffers (2x..32x) are tried first,
+// falling back to LZ4 frame format and a standalone block decoder.
 func DecompressLZ4(src []byte, _ int) ([]byte, error) {
 	var lastErr error
 	for _, multiplier := range []int{2, 4, 8, 16, 32} {
@@ -22,117 +22,95 @@ func DecompressLZ4(src []byte, _ int) ([]byte, error) {
 		}
 		lastErr = err
 	}
-	// Диагностика: логируем первые 8 байт и ошибку для RE
-	prefix := src
-	if len(prefix) > 8 {
-		prefix = src[:8]
-	}
-	log.Printf("[LZ4] Block decompression failed (srcLen=%d, firstBytes=%v): %v — trying frame format", len(src), prefix, lastErr)
+	log.Printf("[LZ4] Block decompression failed (srcLen=%d): %v; trying frame format", len(src), lastErr)
 
-	// Пробуем LZ4 Frame format (с magic number 0x04224D18)
 	reader := lz4.NewReader(bytes.NewReader(src))
 	decompressed, err := io.ReadAll(reader)
 	if err == nil && len(decompressed) > 0 {
-		log.Printf(" [LZ4] Frame format decompression succeeded: %d bytes", len(decompressed))
 		return decompressed, nil
 	}
 
-	// Резервный кастомный декодер из JavaScript бандла MAX
 	return decompressCustomLZ4(src, len(src)*8)
 }
 
-// decompressCustomLZ4 — реализация алгоритма распаковки LZ4 из JavaScript бандла MAX.
 func decompressCustomLZ4(src []byte, uncompressedSize int) ([]byte, error) {
-	const si = 4
-	const ci = 15
-	const wi = 15
-	const yi = 4
+	const (
+		literalShift = 4
+		matchMask    = 15
+		literalMask  = 15
+		minMatchLen  = 4
+	)
 
 	dst := make([]byte, uncompressedSize)
-	r := len(src)
-	i := 0
-	a := 0
+	srcLen := len(src)
+	srcPos := 0
+	dstPos := 0
 
-	for i < r {
-		o := src[i]
-		i++
-		s := int(o >> si)
+	for srcPos < srcLen {
+		token := src[srcPos]
+		srcPos++
+		literalLen := int(token >> literalShift)
 
-		if s == wi {
-			var t byte
-			for {
-				if i >= r {
-					break
-				}
-				t = src[i]
-				i++
-				s += int(t)
-				if t != 255 {
+		if literalLen == literalMask {
+			for srcPos < srcLen {
+				ext := src[srcPos]
+				srcPos++
+				literalLen += int(ext)
+				if ext != 255 {
 					break
 				}
 			}
 		}
 
-		if i+s > r || a+s > uncompressedSize {
+		if srcPos+literalLen > srcLen || dstPos+literalLen > uncompressedSize {
 			break
 		}
 
-		if i+s == r {
-			copy(dst[a:a+s], src[i:i+s])
-			a += s
+		copy(dst[dstPos:dstPos+literalLen], src[srcPos:srcPos+literalLen])
+		srcPos += literalLen
+		dstPos += literalLen
+
+		if srcPos == srcLen || srcPos+2 > srcLen {
 			break
 		}
 
-		copy(dst[a:a+s], src[i:i+s])
-		i += s
-		a += s
+		matchOffset := int(src[srcPos]) | (int(src[srcPos+1]) << 8)
+		srcPos += 2
 
-		if i+2 > r {
+		if matchOffset == 0 || matchOffset > dstPos {
 			break
 		}
 
-		c := int(src[i]) | (int(src[i+1]) << 8)
-		i += 2
-
-		if c == 0 || c > a {
-			break
-		}
-
-		l := int(o&ci) + yi
-		if int(o&ci) == ci {
-			var t byte
-			for {
-				if i >= r {
-					break
-				}
-				t = src[i]
-				i++
-				l += int(t)
-				if t != 255 {
+		matchLen := int(token&matchMask) + minMatchLen
+		if int(token&matchMask) == matchMask {
+			for srcPos < srcLen {
+				ext := src[srcPos]
+				srcPos++
+				matchLen += int(ext)
+				if ext != 255 {
 					break
 				}
 			}
 		}
 
-		if a+l > uncompressedSize {
+		if dstPos+matchLen > uncompressedSize {
 			break
 		}
 
-		u := a - c
-		if c >= l {
-			copy(dst[a:a+l], dst[u:u+l])
-			a += l
+		matchPos := dstPos - matchOffset
+		if matchOffset >= matchLen {
+			copy(dst[dstPos:dstPos+matchLen], dst[matchPos:matchPos+matchLen])
 		} else {
-			for e := 0; e < l; e++ {
-				dst[a+e] = dst[u+e]
+			for i := 0; i < matchLen; i++ {
+				dst[dstPos+i] = dst[matchPos+i]
 			}
-			a += l
 		}
+		dstPos += matchLen
 	}
 
-	if a == 0 {
+	if dstPos == 0 {
 		return nil, fmt.Errorf("lz4 custom decompression failed to produce data")
 	}
 
-	return dst[:a], nil
+	return dst[:dstPos], nil
 }
