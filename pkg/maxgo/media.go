@@ -336,7 +336,7 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 		return "", fmt.Errorf("failed to read upload response: %w", err)
 	}
 
-	log.Printf("UPLOAD RESPONSE (HTTP %d): %s", resp.StatusCode, string(respBytes))
+	log.Printf("UPLOAD RESPONSE (HTTP %d)", resp.StatusCode)
 	var res struct {
 		Photos map[string]struct {
 			Token string `json:"token"`
@@ -355,17 +355,17 @@ func (c *Client) UploadPhoto(ctx context.Context, chatID int64, imgBytes []byte,
 	if len(res.Photos) > 0 {
 		if targetPhotoID != "" {
 			if p, ok := res.Photos[targetPhotoID]; ok && p.Token != "" {
-				log.Printf("[UploadPhoto MATCH] Matched target photoID '%s' -> Token: %s", targetPhotoID, p.Token)
+				log.Printf("[UploadPhoto MATCH] Matched target photoID '%s'", targetPhotoID)
 				return p.Token, nil
 			}
 		}
 		if p, ok := res.Photos["0"]; ok && p.Token != "" {
-			log.Printf("[UploadPhoto MATCH] Matched index '0' -> Token: %s", p.Token)
+			log.Printf("[UploadPhoto MATCH] Matched index '0'")
 			return p.Token, nil
 		}
 		for k, p := range res.Photos {
 			if p.Token != "" {
-				log.Printf("[UploadPhoto MATCH] Fallback to key '%s' -> Token: %s", k, p.Token)
+				log.Printf("[UploadPhoto MATCH] Fallback to key '%s'", k)
 				return p.Token, nil
 			}
 		}

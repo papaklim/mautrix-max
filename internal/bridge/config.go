@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -214,49 +215,52 @@ func LoadConfig(path string) error {
 	configLock.Lock()
 	defer configLock.Unlock()
 
-	configPath = path
+	// Parse into a copy so a failed reload cannot partially mutate AppConfig.
+	cfg := AppConfig
 
 	// Defaults
-	AppConfig.Bridge.PreserveDeletedMessages = true
-	AppConfig.Bridge.AvatarBadge = true
-	AppConfig.Bridge.DisconnectNoticeDelay = 30 * time.Second
-	AppConfig.Bridge.MaxVideoSizeMB = 50
-	AppConfig.Bridge.MaxVideoDuration = 10 * time.Minute
-	AppConfig.Sync.Limit = 20
-	AppConfig.Sync.InitialHistoryCount = 10
-	AppConfig.Logging.Level = "info"
-	AppConfig.Logging.Format = "console"
+	cfg.Bridge.PreserveDeletedMessages = true
+	cfg.Bridge.AvatarBadge = true
+	cfg.Bridge.DisconnectNoticeDelay = 30 * time.Second
+	cfg.Bridge.MaxVideoSizeMB = 50
+	cfg.Bridge.MaxVideoDuration = 10 * time.Minute
+	cfg.Sync.Limit = 20
+	cfg.Sync.InitialHistoryCount = 10
+	cfg.Logging.Level = "info"
+	cfg.Logging.Format = "console"
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Printf("[Config] Could not read %s: %v (using defaults)", path, err)
+		log.Printf("[Config] Could not read %s: %v", path, err)
 		return err
 	}
 
-	if err := yaml.Unmarshal(data, &AppConfig); err != nil {
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		log.Printf("[Config] Error unmarshaling %s: %v", path, err)
 		return err
 	}
 
-	if AppConfig.Bridge.DisconnectNoticeDelay <= 0 {
-		AppConfig.Bridge.DisconnectNoticeDelay = 30 * time.Second
+	if cfg.Bridge.DisconnectNoticeDelay <= 0 {
+		cfg.Bridge.DisconnectNoticeDelay = 30 * time.Second
 	}
-	if AppConfig.Bridge.MaxVideoSizeMB <= 0 {
-		AppConfig.Bridge.MaxVideoSizeMB = 50
+	if cfg.Bridge.MaxVideoSizeMB <= 0 {
+		cfg.Bridge.MaxVideoSizeMB = 50
 	}
-	if AppConfig.Bridge.MaxVideoDuration <= 0 {
-		AppConfig.Bridge.MaxVideoDuration = 10 * time.Minute
+	if cfg.Bridge.MaxVideoDuration <= 0 {
+		cfg.Bridge.MaxVideoDuration = 10 * time.Minute
 	}
-	if AppConfig.Appservice.BotDeviceID == "" {
-		AppConfig.Appservice.BotDeviceID = "MAX_BRIDGE_BOT"
+	if cfg.Appservice.BotDeviceID == "" {
+		cfg.Appservice.BotDeviceID = "MAX_BRIDGE_BOT"
 	}
-	if AppConfig.Sync.Limit <= 0 {
-		AppConfig.Sync.Limit = 20
+	if cfg.Sync.Limit <= 0 {
+		cfg.Sync.Limit = 20
 	}
-	if AppConfig.Sync.InitialHistoryCount <= 0 {
-		AppConfig.Sync.InitialHistoryCount = 10
+	if cfg.Sync.InitialHistoryCount <= 0 {
+		cfg.Sync.InitialHistoryCount = 10
 	}
 
+	AppConfig = cfg
+	configPath = path
 	log.Printf("[Config] Loaded configuration from %s (preserve_deleted=%t, avatar_badge=%t, max_video=%dMB)",
 		path, AppConfig.Bridge.PreserveDeletedMessages, AppConfig.Bridge.AvatarBadge, AppConfig.Bridge.MaxVideoSizeMB)
 	return nil
@@ -308,17 +312,30 @@ func SaveConfig(path string) error {
 		return fmt.Errorf("failed to marshal config to yaml: %w", err)
 	}
 
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-		return fmt.Errorf("failed to write tmp config: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("failed to replace config file: %w", err)
+	if err := writePrivateYAML(path, data); err != nil {
+		return fmt.Errorf("save config: %w", err)
 	}
 
 	log.Printf("[Config] Successfully saved updated configuration to %s", path)
 	return nil
+}
+
+// writePrivateYAML writes secrets atomically with 0600 permissions using an unpredictable temp file.
+func writePrivateYAML(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".mautrix-max-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func GetAdminLocalpart() string {
