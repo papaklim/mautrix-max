@@ -256,6 +256,8 @@ When `sync.create_*` is `false` (recommended to avoid flooding your client), lis
 - `создать 1-4` — bridge a range of chats
 - `создать работа` — bridge by partial title match
 
+When `sync.create_groups` / `sync.create_channels` are `false`, new messages and reactions in unlinked groups or channels do not auto-create rooms (only live incoming 1:1 DMs can still open a room automatically). Leaving a portal room from the Matrix client UI only hides it locally (equivalent to `скрыть`) and preserves the chat in MAX; use `выйти` or `удалить` to leave or delete conversations in MAX.
+
 ### 3. Command Reference
 
 #### Control Room Commands (DM with `@maxbot`)
