@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/attachment"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
 	"maunium.net/go/mautrix/event"
@@ -16,6 +17,7 @@ import (
 
 var cryptoHelper *cryptohelper.CryptoHelper
 var lastNoticeTime sync.Map
+var crossSigningMu sync.Mutex
 
 func AutoTrustDevices(ctx context.Context, targetUsers ...id.UserID) {
 	if cryptoHelper == nil || cryptoHelper.Machine() == nil {
@@ -232,34 +234,59 @@ func sendEncryptedImage(ctx context.Context, roomID id.RoomID, imageBytes []byte
 	sendE2EEEvent(ctx, roomID, content)
 }
 
+// canBootstrapCrossSigning checks Synapse before generating a new bot identity
+// so a restart with an empty local crypto cache never overwrites published keys.
+func canBootstrapCrossSigning(ctx context.Context, client *mautrix.Client) (bool, error) {
+	uid := client.UserID
+	keys, err := client.QueryKeys(ctx, &mautrix.ReqQueryKeys{
+		DeviceKeys: mautrix.DeviceKeysRequest{uid: {}},
+	})
+	if err != nil {
+		return false, err
+	}
+	if keys == nil || keys.DeviceKeys == nil || len(keys.Failures) != 0 {
+		return false, fmt.Errorf("incomplete homeserver key query")
+	}
+	_, master := keys.MasterKeys[uid]
+	_, self := keys.SelfSigningKeys[uid]
+	_, user := keys.UserSigningKeys[uid]
+	return !master && !self && !user, nil
+}
+
 func GenerateAndUploadCrossSigningKeys(ctx context.Context) error {
+	crossSigningMu.Lock()
+	defer crossSigningMu.Unlock()
 	if cryptoHelper == nil || cryptoHelper.Machine() == nil {
 		return fmt.Errorf("cryptoHelper machine is nil")
 	}
 
 	debugLog("[CrossSigning] Checking existing Cross-Signing keys for @maxbot...")
 
-	// Check if cross-signing keys already exist on server
-	botUserID := as.BotIntent().Client.UserID
-	existingKeys, err := cryptoHelper.Machine().CryptoStore.GetCrossSigningKeys(ctx, botUserID)
-	if err == nil && len(existingKeys) > 0 {
-		debugLog("[CrossSigning] Cross-signing keys already exist on server (%d keys), skipping generation", len(existingKeys))
+	machine := cryptoHelper.Machine()
+	existingKeys, err := machine.CryptoStore.GetCrossSigningKeys(ctx, machine.Client.UserID)
+	if err != nil {
+		return err
+	}
+	if len(existingKeys) > 0 {
+		debugLog("[CrossSigning] Cross-signing keys already exist locally (%d keys), skipping generation", len(existingKeys))
 		_ = SignOwnDevice(ctx)
 		return nil
 	}
-
-	log.Printf("[CrossSigning] No existing cross-signing keys found, generating new ones...")
-	xsk, err := cryptoHelper.Machine().GenerateCrossSigningKeys()
-	if err != nil {
-		log.Printf("[CrossSigning Note] Generate keys note: %v", err)
+	bootstrap, err := canBootstrapCrossSigning(ctx, machine.Client)
+	if err != nil || !bootstrap {
+		return err
 	}
 
-	err = cryptoHelper.Machine().PublishCrossSigningKeys(ctx, xsk, nil)
+	log.Printf("[CrossSigning] No existing cross-signing keys found on server, generating new ones...")
+	xsk, err := machine.GenerateCrossSigningKeys()
 	if err != nil {
-		log.Printf("[CrossSigning Publish Warning] %v", err)
-	} else {
-		debugLog("[CrossSigning SUCCESS] Master, Self-Signing, and User-Signing keys published!")
+		return fmt.Errorf("generate cross-signing keys: %w", err)
 	}
+
+	if err = machine.PublishCrossSigningKeys(ctx, xsk, nil); err != nil {
+		return fmt.Errorf("publish cross-signing keys: %w", err)
+	}
+	debugLog("[CrossSigning SUCCESS] Master, Self-Signing, and User-Signing keys published!")
 
 	_ = SignOwnDevice(ctx)
 	return nil

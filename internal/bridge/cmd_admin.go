@@ -22,9 +22,15 @@ func handleAdminCommands(c *commandContext) bool {
 			return true
 		}
 		AutoTrustDevices(ctx)
-		_ = GenerateAndUploadCrossSigningKeys(ctx)
+		if err := GenerateAndUploadCrossSigningKeys(ctx); err != nil {
+			sendEncryptedNotice(ctx, evt.RoomID, fmt.Sprintf("Не удалось проверить или опубликовать ключи перекрестной подписи: %v", err))
+			return true
+		}
 		if cryptoHelper != nil && cryptoHelper.Machine() != nil {
-			_ = cryptoHelper.Machine().ShareKeys(ctx, 0)
+			if err := replenishBotKeys(ctx, cryptoHelper.Machine()); err != nil {
+				sendEncryptedNotice(ctx, evt.RoomID, fmt.Sprintf("Не удалось обновить одноразовые ключи устройства: %v", err))
+				return true
+			}
 		}
 		sendEncryptedNotice(ctx, evt.RoomID, "<b>Ключи E2EE обновлены.</b> Все сессии синхронизированы.")
 		return true

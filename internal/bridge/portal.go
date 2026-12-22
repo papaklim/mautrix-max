@@ -702,13 +702,14 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 		Invite:        initialInvites,
 	}
 
+	// Synapse rejects explicit power levels for the creator in v12 rooms (privileged room creators).
+	if caps, err := as.BotClient().Capabilities(ctx); err == nil && caps != nil && caps.RoomVersions != nil {
+		req.RoomVersion = id.RoomVersion(caps.RoomVersions.Default)
+	}
 	userPL := 50
 	eventsDefault := 0
 	eventsMap := make(map[string]int)
-	usersMap := map[id.UserID]int{
-		as.BotMXID(): 100,
-		userMXID:     userPL,
-	}
+	usersMap := initialPortalUsers(req.RoomVersion, as.BotMXID(), userMXID, userPL)
 	// Restrict WebRTC/MatrixRTC call events to PL 100 so clients hide call buttons in bridged rooms.
 	eventsMap["m.call.invite"] = 100
 	eventsMap["m.call.candidates"] = 100
@@ -933,10 +934,6 @@ func ensureChannelPowerLevels(ctx context.Context, as *appservice.AppService, ro
 		pl.Users[chanGhostMXID] = 100
 		needsUpdate = true
 	}
-	if pl.Users[as.BotMXID()] != 100 {
-		pl.Users[as.BotMXID()] = 100
-		needsUpdate = true
-	}
 	if pl.Events == nil {
 		pl.Events = make(map[string]int)
 	}
@@ -956,6 +953,14 @@ func ensureChannelPowerLevels(ctx context.Context, as *appservice.AppService, ro
 			log.Printf("[Channel PowerLevels Updated] Channel ghost %s and Bot granted PL 100, reactions PL 0 in room %s", chanGhostMXID, roomID)
 		}
 	}
+}
+
+func initialPortalUsers(version id.RoomVersion, bot, owner id.UserID, ownerLevel int) map[id.UserID]int {
+	users := map[id.UserID]int{owner: ownerLevel}
+	if version == "" || !version.PrivilegedRoomCreators() {
+		users[bot] = 100
+	}
+	return users
 }
 
 // disableCallsInRoom restricts call event power levels so Matrix clients hide call buttons.

@@ -75,6 +75,30 @@ func hasRelayedMarker(evt *event.Event) bool {
 }
 
 func startMatrixEventProcessors(ctx context.Context) {
+	// AppService does not run /sync; forward MSC3202 device list changes and OTK counts.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case changes, ok := <-as.DeviceLists:
+				if !ok {
+					return
+				}
+				if changes != nil && cryptoHelper != nil && cryptoHelper.Machine() != nil {
+					cryptoHelper.Machine().HandleDeviceLists(ctx, changes, "")
+				}
+			case counts, ok := <-as.OTKCounts:
+				if !ok {
+					return
+				}
+				if counts != nil && cryptoHelper != nil && cryptoHelper.Machine() != nil {
+					cryptoHelper.Machine().HandleOTKCounts(ctx, counts)
+				}
+			}
+		}
+	}()
+
 	// Process to-device events (Megolm room keys, Olm-encrypted events).
 	go func() {
 		log.Printf("[AS Processor] Listening on as.ToDeviceEvents channel...")
@@ -126,14 +150,21 @@ func startMatrixEventProcessors(ctx context.Context) {
 				if parseErr != nil {
 					log.Printf("[ToDevice ParseRaw Error] Type=%s Sender=%s: %v", evt.Type.Type, evt.Sender, parseErr)
 				}
-				cryptoHelper.Machine().HandleToDeviceEvent(ctx, evt)
-
-				if botClient != nil && botClient.Syncer != nil && (evt.ToUserID == "" || evt.ToUserID == botClient.UserID) {
+				// CryptoHelper.Init registers the Olm machine on the extensible syncer.
+				// Filter to the bot device and dispatch exactly once to avoid double processing.
+				if botClient == nil ||
+					(evt.ToUserID != "" && evt.ToUserID != botClient.UserID) ||
+					(evt.ToDeviceID != "" && evt.ToDeviceID != "*" && evt.ToDeviceID != botClient.DeviceID) {
+					continue
+				}
+				if _, ok := botClient.Syncer.(mautrix.ExtensibleSyncer); ok {
 					evtCopy := *evt
 					evtCopy.Content.Parsed = nil
 					_ = botClient.Syncer.ProcessResponse(ctx, &mautrix.RespSync{
 						ToDevice: mautrix.SyncEventsList{Events: []*event.Event{&evtCopy}},
 					}, "")
+				} else {
+					cryptoHelper.Machine().HandleToDeviceEvent(ctx, evt)
 				}
 
 				// Wake goroutines waiting for session keys via to-device events.
@@ -530,7 +561,7 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 			isFile = true
 			fileName = msgContent.Body
 			mxcURL = msgContent.URL
-			if mxcURL == "" && msgContent.File != nil {
+			if msgContent.File != nil && msgContent.File.URL != "" {
 				mxcURL = msgContent.File.URL
 				encFile = &msgContent.File.EncryptedFile
 			}
@@ -546,12 +577,14 @@ func processSingleMatrixEvent(ctx context.Context, evt *event.Event) {
 		if fileMap, ok := evt.Content.Raw["file"].(map[string]interface{}); ok && fileMap != nil {
 			if urlStr, ok := fileMap["url"].(string); ok && urlStr != "" {
 				mxcURL = id.ContentURIString(urlStr)
-				isImage = true
+				msgType, _ := evt.Content.Raw["msgtype"].(string)
+				isFile = msgType == "m.audio" || msgType == "m.file" || msgType == "m.video"
+				isImage = !isFile
 				if fileBytes, err := json.Marshal(fileMap); err == nil {
 					var ef attachment.EncryptedFile
 					if err := json.Unmarshal(fileBytes, &ef); err == nil {
 						encFile = &ef
-						log.Printf("[Raw Evt Parse] Extracted EncryptedFile from raw content map: URL=%s", mxcURL)
+						log.Printf("[Raw Evt Parse] Extracted EncryptedFile from raw content map")
 					}
 				}
 			}

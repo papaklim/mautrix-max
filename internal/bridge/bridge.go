@@ -241,6 +241,7 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 		return fmt.Errorf("failed to init CryptoHelper database: %w", err)
 	}
 	cryptoHelper = b.CryptoHelper
+	b.BotClient.Crypto = b.CryptoHelper
 
 	zlog := logging.Setup(b.Config.Logging.Level, b.Config.Logging.Format)
 	b.Logger = zlog
@@ -264,9 +265,14 @@ func (b *Bridge) Init(homeserverURL, appserviceURL string, port int, resetE2EE b
 		b.BotClient.DeviceID, minTrust, b.Config.Bridge.Encryption.IsKeySharingAllowed())
 
 	AutoTrustDevices(b.Ctx)
-	_ = GenerateAndUploadCrossSigningKeys(b.Ctx)
-	_ = b.CryptoHelper.Machine().ShareKeys(b.Ctx, 0)
-	log.Printf("[E2EE Keys Shared & Trusted] Device keys & OTKs successfully uploaded to Synapse!")
+	if err := GenerateAndUploadCrossSigningKeys(b.Ctx); err != nil {
+		log.Printf("[CrossSigning] Could not verify or initialize bot signing keys: %v", err)
+	}
+	if err := replenishBotKeys(b.Ctx, b.CryptoHelper.Machine()); err != nil {
+		log.Printf("[E2EE] Failed to check/replenish bot one-time keys: %v", err)
+	} else {
+		log.Printf("[E2EE Keys Shared & Trusted] Device keys & OTKs verified with Synapse.")
+	}
 	initVerificationHelper(b.Ctx)
 
 	startMatrixEventProcessors(b.Ctx)
@@ -280,10 +286,34 @@ func (b *Bridge) Start() {
 
 	go startPollSyncWorker(b.Ctx)
 
+	// Publish readiness after initialization, before HTTP handlers can read it.
+	b.AS.Ready = true
 	go func() {
 		log.Printf("[Appservice] Starting HTTP server listening on 0.0.0.0:%d...", DefaultHttpPort)
 		b.AS.Start()
 	}()
+}
+
+// replenishBotKeys checks the server's remaining signed_curve25519 OTK count
+// before calling ShareKeys, avoiding unnecessary key batch uploads on restart.
+func replenishBotKeys(ctx context.Context, machine *crypto.OlmMachine) error {
+	if machine == nil {
+		return fmt.Errorf("crypto machine is nil")
+	}
+	target := int(machine.GetAccount().Internal.MaxNumberOfOneTimeKeys() / 2)
+	return replenishIfLow(ctx, machine.Client, target, machine.ShareKeys)
+}
+
+func replenishIfLow(ctx context.Context, client *mautrix.Client, target int, share func(context.Context, int) error) error {
+	resp, err := client.UploadKeys(ctx, &mautrix.ReqUploadKeys{})
+	if err != nil {
+		return err
+	}
+	count := resp.OneTimeKeyCounts.SignedCurve25519
+	if count >= target {
+		return nil
+	}
+	return share(ctx, count)
 }
 
 // Stop gracefully shuts down the bridge.

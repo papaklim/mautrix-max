@@ -354,12 +354,13 @@ func handleOutgoingMatrixFile(ctx context.Context, user *User, evt *event.Event,
 		}
 		if enc != nil {
 			decryptedBytes, err := enc.Decrypt(fileBytes)
-			if err == nil && len(decryptedBytes) > 0 {
-				fileBytes = decryptedBytes
-				log.Printf("[Matrix -> MAX File Decrypt] Decrypted E2EE file attachment successfully (%d bytes)", len(fileBytes))
-			} else {
-				log.Printf("[Matrix -> MAX File WARN] Encrypted file decrypt failed: %v", err)
+			if err != nil {
+				log.Printf("[Matrix -> MAX File ERROR] Encrypted file decrypt failed: %v", err)
+				sendEncryptedNotice(ctx, rID, "Не удалось расшифровать вложение. Файл не отправлен в MAX.")
+				return
 			}
+			fileBytes = decryptedBytes
+			log.Printf("[Matrix -> MAX File Decrypt] Decrypted E2EE file attachment successfully (%d bytes)", len(fileBytes))
 		}
 		fileID, fileToken, err := client.UploadFile(ctx, fileBytes, fName)
 		if err != nil {
