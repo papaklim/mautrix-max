@@ -786,6 +786,9 @@ func (u *User) RebuildChatListIndex() {
 	for _, item := range groups {
 		newIndex = append(newIndex, item.id)
 	}
+	for _, item := range direct {
+		newIndex = append(newIndex, item.id)
+	}
 	for _, item := range bots {
 		newIndex = append(newIndex, item.id)
 	}

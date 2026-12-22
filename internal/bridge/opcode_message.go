@@ -830,12 +830,14 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			return
 		}
 
-		// Reuse existing portal room or auto-create one for new incoming dialogs/groups (unless ignored).
-		// Public channels obey the CreateChannels setting.
+		// Reuse existing portal room or auto-create one for new incoming dialogs (unless ignored).
+		// Channels and groups obey CreateChannels / CreateGroups settings.
 		pRoomID := existingRoomID
 		if pRoomID == "" {
 			shouldAutoCreate := true
-			if cType == "CHANNEL" && !AppConfig.Sync.CreateChannels {
+			if (cType == "CHANNEL" || cType == "BROADCAST") && !AppConfig.Sync.CreateChannels {
+				shouldAutoCreate = false
+			} else if (cType == "GROUP" || cType == "CHAT" || (chatID < 0 && !isChannel)) && !AppConfig.Sync.CreateGroups {
 				shouldAutoCreate = false
 			}
 			if isControlNew {

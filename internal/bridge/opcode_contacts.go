@@ -9,6 +9,7 @@ import (
 	"time"
 
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
+	"maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/id"
 )
 
@@ -252,9 +253,10 @@ func handleOpcodeContacts(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		go func(userID int64, name, avURL string, contactIsBot bool) {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			ghost := getGhostIntent(bgCtx, userID)
-			if ghost != nil {
-				syncGhostProfile(bgCtx, ghost, userID, name, avURL)
+			if intentVal, ok := ghostIntents.Load(userID); ok {
+				if ghost, ok := intentVal.(*appservice.IntentAPI); ok && ghost != nil {
+					syncGhostProfile(bgCtx, ghost, userID, name, avURL)
+				}
 			}
 
 			if name != "" {
@@ -411,9 +413,10 @@ func handleOpcodeContactUpdate(ctx context.Context, u *User, pkt *maxgo.Packet) 
 	go func(userID int64, name, avURL string) {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		ghost := getGhostIntent(bgCtx, userID)
-		if ghost != nil {
-			syncGhostProfile(bgCtx, ghost, userID, name, avURL)
+		if intentVal, ok := ghostIntents.Load(userID); ok {
+			if ghost, ok := intentVal.(*appservice.IntentAPI); ok && ghost != nil {
+				syncGhostProfile(bgCtx, ghost, userID, name, avURL)
+			}
 		}
 
 		viewerID := int64(0)

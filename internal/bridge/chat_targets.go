@@ -106,6 +106,9 @@ func getSortedChatEntries(u *User) (groups, direct, bots []chatEntry) {
 			if isSavedMessagesChatIDForUser(u, list[j].id) {
 				return false
 			}
+			if list[i].title == list[j].title {
+				return list[i].id < list[j].id
+			}
 			return list[i].title < list[j].title
 		})
 	}

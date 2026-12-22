@@ -91,16 +91,45 @@ func handleOpcodeSMSVerify(ctx context.Context, u *User, pkt *maxgo.Packet) {
 
 // handleOpcodeAuth handles successful MAX authentication responses (Opcode 19/224).
 func handleOpcodeAuth(ctx context.Context, u *User, pkt *maxgo.Packet) {
+	pendingContactUIDs, ok := handleOpcodeAuthPayload(ctx, u, pkt)
+	if ok && u != nil {
+		go u.RunPostAuthSync(context.Background(), pendingContactUIDs)
+	}
+}
+
+func handleOpcodeAuthPayload(ctx context.Context, u *User, pkt *maxgo.Packet) ([]int64, bool) {
 	isAuthOpcode := pkt.Opcode == maxgo.OpcodeAuth || pkt.Opcode == 224
 	isLoginTokenResp := pkt.Opcode == maxgo.OpcodeLoginToken
 
 	if !(isAuthOpcode || isLoginTokenResp) || pkt.Cmd != 1 {
-		return
+		return nil, false
 	}
 
 	payloadMap, ok := pkt.Payload.(map[string]interface{})
 	if !ok {
-		return
+		return nil, false
+	}
+
+	// Resolve the viewer ID before deriving 1-on-1 dialog peers in processAuthPayload.
+	var extractedID int64
+	if profileMap, ok := payloadMap["profile"].(map[string]interface{}); ok {
+		if idVal, ok := profileMap["id"].(int64); ok {
+			extractedID = idVal
+		} else if extVal, ok := profileMap["id"].(*maxgo.MaxExtValue); ok && extVal != nil {
+			extractedID = extVal.Value
+		}
+	}
+	if extractedID != 0 {
+		if u != nil {
+			u.mu.Lock()
+			u.MaxViewerID = extractedID
+			u.IsAuthed = true
+			if u.MaxClient != nil {
+				u.MaxClient.SetAuth(u.Token, extractedID)
+			}
+			u.mu.Unlock()
+			_ = u.SaveToDB()
+		}
 	}
 
 	pendingContactUIDs := processAuthPayload(ctx, as, u, payloadMap)
@@ -138,30 +167,8 @@ func handleOpcodeAuth(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 		}
 	}
-	var extractedID int64
-	if profileMap, ok := payloadMap["profile"].(map[string]interface{}); ok {
-		if idVal, ok := profileMap["id"].(int64); ok {
-			extractedID = idVal
-		} else if extVal, ok := profileMap["id"].(*maxgo.MaxExtValue); ok && extVal != nil {
-			extractedID = extVal.Value
-		}
-	}
-	if extractedID != 0 {
-		if u != nil {
-			u.mu.Lock()
-			u.MaxViewerID = extractedID
-			u.IsAuthed = true
-			if u.MaxClient != nil {
-				u.MaxClient.SetAuth(u.Token, extractedID)
-			}
-			u.mu.Unlock()
-			_ = u.SaveToDB()
-		}
-	}
 	log.Printf("[MAX SESSION ONLINE!] Fully connected to MAX! (Opcode=%d)", pkt.Opcode)
-	if u != nil {
-		go u.RunPostAuthSync(context.Background(), pendingContactUIDs)
-	}
+	return pendingContactUIDs, true
 }
 
 func formatGroupParticipantsTitle(chatMap map[string]interface{}, myViewerID int64) string {
@@ -228,15 +235,12 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 
 			if name != "" {
 				contactNames.Store(uid, name)
-				log.Printf("[Auth Contact] userID=%d name=%q avatar=%q", uid, name, avatarURL)
-				go func(userID int64, displayName, avatar string) {
-					bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					ghost := getGhostIntent(bgCtx, userID)
-					if ghost != nil {
-						syncGhostProfile(bgCtx, ghost, userID, displayName, avatar)
-					}
-				}(uid, name, avatarURL)
+				if globalDB != nil {
+					_ = globalDB.SaveContact(uid, name, avatarURL)
+				}
+			}
+			if avatarURL != "" {
+				ghostAvatars.Store(uid, avatarURL)
 			}
 		}
 	}
@@ -291,6 +295,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 				title = formatGroupParticipantsTitle(chatMap, myViewerID)
 			}
 
+			resolveMembers := !isGroupOrChannel || (user != nil && user.GetPortalRoom(cid) != "")
 			if parts, ok := chatMap["participants"].(map[string]interface{}); ok {
 				for partKey := range parts {
 					partUID, _ := strconv.ParseInt(partKey, 10, 64)
@@ -301,7 +306,7 @@ func processAuthPayload(ctx context.Context, as *appservice.AppService, user *Us
 								user.ChatToUserID.Store(cid, partUID)
 							}
 						}
-						if !seenPendingUIDs[partUID] {
+						if resolveMembers && !seenPendingUIDs[partUID] {
 							seenPendingUIDs[partUID] = true
 							pendingContactUIDs = append(pendingContactUIDs, partUID)
 						}

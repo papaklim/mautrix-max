@@ -101,12 +101,15 @@ func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			}
 		}
 
-		pRoomID := getOrCreatePortalRoom(ctx, as, u, chatID, getContactTitleForUser(u, chatID), cType, "")
-		if pRoomID == "" && u != nil {
+		var pRoomID id.RoomID
+		if u != nil {
 			pRoomID = u.GetPortalRoom(chatID)
 		}
 		if pRoomID == "" {
 			pRoomID = getRoomIDForMaxMsgID(msgID)
+		}
+		if pRoomID == "" {
+			return
 		}
 
 		targetEvtID := getEventIDForMaxMsgID(msgID, pRoomID)
