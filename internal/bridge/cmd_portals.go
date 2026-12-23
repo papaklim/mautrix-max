@@ -243,7 +243,7 @@ func handlePortalCommands(c *commandContext) bool {
 		sendEncryptedNotice(ctx, evt.RoomID, fmt.Sprintf("<b>Внимание!</b> Вы собираетесь навсегда удалить чат <b>«%s»</b> и всю историю переписки в мессенджере MAX.<br/><br/>Для подтверждения отправьте команду:<br/><code>подтвердить-удаление</code> (или <code>!подтвердить-удаление</code>)<br/>Запрос действителен 60 секунд.<br/><br/><i>Если вы хотели просто убрать комнату из Matrix без удаления переписки в MAX, используйте команду: <code>скрыть %s</code></i>", title, arg))
 		return true
 
-	case cmdClean == "подтвердить-удаление" || cmdClean == "подтвердить удаление":
+	case cmdClean == "подтвердить-удаление" || strings.EqualFold(cmdClean, "подтвердить удаление"):
 		if u == nil {
 			return true
 		}
@@ -274,7 +274,7 @@ func handlePortalCommands(c *commandContext) bool {
 		sendEncryptedNotice(ctx, evt.RoomID, fmt.Sprintf("Чат <b>«%s»</b> и вся переписка в MAX успешно удалены.", pDel.Title))
 		return true
 
-	case cmdClean == "очистить все":
+	case strings.EqualFold(cmdClean, "очистить все"):
 		if u == nil || u.MXID != GetAdminMXID() {
 			sendEncryptedNotice(ctx, evt.RoomID, "Команда полного сброса служебной комнаты доступна только администратору.")
 			return true

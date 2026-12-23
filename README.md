@@ -260,6 +260,8 @@ When `sync.create_groups` / `sync.create_channels` are `false`, new messages and
 
 ### 3. Command Reference
 
+Command verbs are case-insensitive (e.g., `Чаты`, `чаты`, and `ЧАТЫ` all work), while argument case (passwords, names, invite links) is preserved.
+
 #### Control Room Commands (DM with `@maxbot`)
 
 | Command | Description |
