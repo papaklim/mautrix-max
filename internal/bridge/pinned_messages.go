@@ -17,6 +17,7 @@ var lastChatPinnedMsgMap = cache.NewTTLCache[int64, map[string]interface{}](5000
 
 // ensureUserModeratorInRoom ensures userMXID has power level 50 (moderator),
 // allowing pinning and moderation while blocking calls (which require PL 100).
+// Respects Room v12 implicit creators so the bot is never explicitly added to users.
 func ensureUserModeratorInRoom(ctx context.Context, as *appservice.AppService, roomID id.RoomID, userMXID id.UserID) {
 	if roomID == "" || userMXID == "" || as == nil {
 		return
@@ -27,26 +28,34 @@ func ensureUserModeratorInRoom(ctx context.Context, as *appservice.AppService, r
 		log.Printf("[PowerLevels Error] Failed to get power levels for room %s: %v", roomID, err)
 		return
 	}
-	if pl.Users == nil {
-		pl.Users = make(map[id.UserID]int)
+	if pl.GetUserLevel(userMXID) >= 50 {
+		return
 	}
-	needsUpdate := false
-	if pl.Users[as.BotMXID()] != 100 {
-		pl.Users[as.BotMXID()] = 100
-		needsUpdate = true
+	levels := pl.Clone()
+	if err := as.BotIntent().FillPowerLevelCreateEvent(ctx, roomID, levels); err != nil {
+		log.Printf("[PowerLevels Error] Failed to read room creation event for %s: %v", roomID, err)
+		return
 	}
-	if pl.Users[userMXID] < 50 {
-		pl.Users[userMXID] = 50
-		needsUpdate = true
+	if !grantPortalModerator(levels, as.BotMXID(), userMXID) {
+		return
 	}
-	if needsUpdate {
-		_, err = as.BotIntent().SendStateEvent(ctx, roomID, event.StatePowerLevels, "", &pl)
-		if err != nil {
-			log.Printf("[PowerLevels Error] Failed to update power levels for room %s: %v", roomID, err)
-		} else {
-			log.Printf("[PowerLevels Updated] User %s granted PL 50, Bot PL 100 in room %s", userMXID, roomID)
-		}
+	if _, err = as.BotIntent().SendStateEvent(ctx, roomID, event.StatePowerLevels, "", levels); err != nil {
+		log.Printf("[PowerLevels Error] Failed to update power levels for room %s: %v", roomID, err)
+	} else {
+		log.Printf("[PowerLevels Updated] User %s granted PL 50 in room %s", userMXID, roomID)
 	}
+}
+
+func grantPortalModerator(pl *event.PowerLevelsEventContent, bot, owner id.UserID) bool {
+	if pl == nil || pl.CreateEvent == nil || pl.CreateEvent.Sender == "" {
+		return false
+	}
+	if _, ok := pl.CreateEvent.Content.Parsed.(*event.CreateEventContent); !ok {
+		return false
+	}
+	return pl.GetUserLevel(owner) < 50 &&
+		pl.GetUserLevel(bot) >= pl.GetEventLevel(event.StatePowerLevels) &&
+		pl.EnsureUserLevelAs(bot, owner, 50)
 }
 
 // setRoomPinnedEvent sets the pinned message in a Matrix room.
