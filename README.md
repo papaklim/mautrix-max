@@ -268,6 +268,7 @@ Command verbs are case-insensitive (e.g., `Чаты`, `чаты`, and `ЧАТЫ`
 |---|---|
 | `помощь` | Show help and command overview |
 | `статус` | Show MAX WebSocket, auth, portal count, and E2EE status |
+| `вход-qr` | Native QR-code login via WebSocket (with 2FA password support, no browser needed) |
 | `вход <phone>` / `регистрация <phone>` | Start browser login or registration |
 | `код <code>` / `пароль <pwd>` | Submit SMS code or 2FA cloud password (auto-redacted) |
 | `имя <First> [Last]` / `пропустить` | Set profile name or skip avatar step during registration |
@@ -294,6 +295,7 @@ Command verbs are case-insensitive (e.g., `Чаты`, `чаты`, and `ЧАТЫ`
 
 | Command | Description |
 |---|---|
+| `!кнопка <number>` | Press a numbered inline callback button by replying to a bot menu message (or tap the numbered reaction) |
 | `!история [count]` | Backfill history in the current room |
 | `!онлайн` | Show online status of the 1:1 dialog partner |
 | `!ссылка` | Get invite link for the current group/channel |

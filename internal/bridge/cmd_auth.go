@@ -108,15 +108,11 @@ func handleAuthCommands(c *commandContext) bool {
 
 	case cmdClean == "выход":
 		if u != nil {
-			u.mu.Lock()
-			u.Token = ""
-			u.IsAuthed = false
-			u.mu.Unlock()
-			_ = u.SaveToDB()
+			u.Logout(ctx)
 		}
 
-		log.Printf("[Logout Command] User issued logout. Session token cleared.")
-		sendEncryptedNotice(ctx, evt.RoomID, "Выход из аккаунта выполнен. Сессия сброшена. Для нового входа введите: <code>вход &lt;номер&gt;</code>")
+		log.Printf("[Logout Command] User issued logout. Session token cleared and client stopped.")
+		sendEncryptedNotice(ctx, evt.RoomID, "Выход из аккаунта выполнен. Сессия сброшена. Для нового входа введите <code>вход-qr</code> или <code>вход &lt;номер&gt;</code>.")
 		return true
 
 	case cmdClean == "синхронизация":

@@ -25,18 +25,16 @@ func handleServerError(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		errMsg, _ := payloadMap["error"].(string)
 		title, _ := payloadMap["title"].(string)
 
-		msgStr, _ := payloadMap["message"].(string)
-
-		if strings.Contains(errMsg, "auth.token-invalid") || strings.Contains(errMsg, "login.token") || strings.Contains(msgStr, "FAIL_LOGIN_TOKEN") {
-			log.Printf("[MAX Auth Invalid] Session token was revoked or expired (error=%s msg=%s)! Resetting session for user %v.", errMsg, msgStr, u)
+		if sessionRejected(pkt) {
+			log.Printf("[MAX Auth Invalid] Session token was revoked or expired (opcode=%d error=%s). Expiring session.", pkt.Opcode, errMsg)
 			if u != nil {
-				u.Logout(ctx)
+				u.ExpireSession()
 				if u.MXID == GetAdminMXID() {
 					_ = os.Remove(getDataFilePath("session.json"))
 				}
 			}
 			if ctrlRoom != "" {
-				sendEncryptedNotice(ctx, ctrlRoom, "Сессия MAX завершена (токен аннулирован или устарел). Пожалуйста, выполните повторный вход: <code>вход &lt;номер&gt;</code>")
+				sendEncryptedNotice(ctx, ctrlRoom, "Сессия MAX завершена (токен аннулирован или устарел). Комнаты сохранены. Для повторного входа отправьте <code>вход-qr</code> или <code>вход &lt;номер&gt;</code>.")
 			}
 			return
 		}

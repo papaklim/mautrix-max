@@ -841,6 +841,7 @@ func (u *User) RunPostAuthSync(ctx context.Context, pendingContactUIDs []int64) 
 		for _, cid := range portalCIDs {
 			_ = client.FocusChat(cid)
 		}
+		u.CatchUpMissedMessages(ctx)
 	}
 
 	SyncUserPortalsBadgedAvatars(ctx, u)
