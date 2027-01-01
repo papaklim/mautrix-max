@@ -36,12 +36,6 @@ type rawAttachment struct {
 	LocLon        float64
 }
 
-type rawButton struct {
-	Text string
-	Type string
-	URL  string
-}
-
 var buttonMsgUpdated = cache.NewTTLCache[int64, bool](10000, 24*time.Hour)
 
 // handleOpcodeMessage handles incoming MAX messages (Opcode 128).
@@ -88,6 +82,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 	var locLat, locLon float64
 	var parsedAttaches []rawAttachment
 	var parsedButtons []rawButton
+	var activeMenu *botMenu
 	var replyToMaxMsgID int64
 	var replyToText string
 	var replyToSenderID int64
@@ -562,28 +557,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 							}
 						}
 					} else if t == "INLINE_KEYBOARD" {
-						if kbMap, ok := attMap["keyboard"].(map[string]interface{}); ok {
-							if rows, ok := kbMap["buttons"].([]interface{}); ok {
-								for _, row := range rows {
-									if btnList, ok := row.([]interface{}); ok {
-										for _, b := range btnList {
-											if bMap, ok := b.(map[string]interface{}); ok {
-												bText := parseMaxString(bMap["text"])
-												bType := parseMaxString(bMap["type"])
-												bURL := parseMaxString(bMap["url"])
-												if bText != "" || bURL != "" {
-													parsedButtons = append(parsedButtons, rawButton{
-														Text: bText,
-														Type: bType,
-														URL:  bURL,
-													})
-												}
-											}
-										}
-									}
-								}
-							}
-						}
+						parsedButtons = append(parsedButtons, inlineButtons(attMap)...)
 					}
 				}
 			}
@@ -620,24 +594,8 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 		}
 
 		if len(parsedButtons) > 0 {
-			var btnHTMLs []string
-			for _, btn := range parsedButtons {
-				bURL := strings.TrimSpace(btn.URL)
-				bText := strings.TrimSpace(btn.Text)
-				if bURL != "" {
-					if !strings.HasPrefix(bURL, "http://") && !strings.HasPrefix(bURL, "https://") {
-						bURL = "https://" + bURL
-					}
-					if bText == "" {
-						bText = bURL
-					}
-					btnHTMLs = append(btnHTMLs, fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(bURL), html.EscapeString(bText)))
-				} else if bText != "" {
-					btnHTMLs = append(btnHTMLs, fmt.Sprintf("<i>[%s]</i>", html.EscapeString(bText)))
-				}
-			}
-			if len(btnHTMLs) > 0 {
-				btnBlock := strings.Join(btnHTMLs, "<br/>")
+			activeMenu = u.buttonMenu(chatID, msgID, senderID, isForwarded)
+			if btnBlock := renderButtons(parsedButtons, activeMenu); btnBlock != "" {
 				if text != "" {
 					text = text + "<br/><br/>" + btnBlock
 				} else {
@@ -1106,6 +1064,9 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 			if deliveredEvtID != "" && msgID != 0 {
 				if pVal, ok := lastChatPinnedMsgID.Load(chatID); ok && pVal == msgID {
 					setRoomPinnedEvent(ctx, pRoomID, deliveredEvtID)
+				}
+				if activeMenu != nil || len(parsedButtons) > 0 {
+					setBotMenu(ctx, menuKey{room: pRoomID, event: deliveredEvtID}, activeMenu, pkt.Cmd == 0)
 				}
 			}
 

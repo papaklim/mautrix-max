@@ -130,6 +130,10 @@ func handleOutgoingMatrixMessage(ctx context.Context, user *User, evt *event.Eve
 		return
 	}
 
+	if handleButtonCommand(ctx, user, evt, targetChatID, cleanBody) {
+		return
+	}
+
 	// In-portal service commands require a leading '!' prefix so regular messages are never intercepted.
 	if strings.HasPrefix(cleanBody, "!") {
 		cmdToken := normalizeCommand(cleanBody)
