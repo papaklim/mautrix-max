@@ -529,8 +529,8 @@ func (c *Client) SendPacket(cmd uint8, opcode int16, payload interface{}) error 
 func isPreAuthOpcode(opcode int16) bool {
 	switch opcode {
 	case OpcodePing, OpcodeInit, OpcodeLoginToken, OpcodeSessionAuth,
-		OpcodeAuth, OpcodeRequestSMS, OpcodeVerifySMS,
-		OpcodeQRAuthRequest, OpcodeQRAuthPoll, OpcodeMobileLogin:
+		OpcodeAuth, OpcodeRequestSMS, OpcodeVerifySMS, OpcodeCheckPassword,
+		OpcodeQRAuthRequest, OpcodeQRAuthPoll, OpcodeQRAuthLogin, OpcodeMobileLogin:
 		return true
 	default:
 		return false

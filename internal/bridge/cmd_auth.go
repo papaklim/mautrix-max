@@ -28,7 +28,11 @@ func handleAuthCommands(c *commandContext) bool {
 		return true
 
 	case cmdClean == "отмена" || cmdClean == "нет":
-		if CancelLogin(evt.Sender) {
+		canceled := CancelLogin(evt.Sender)
+		if CancelQRLogin(evt.Sender) {
+			canceled = true
+		}
+		if canceled {
 			sendEncryptedNotice(ctx, evt.RoomID, "Процесс авторизации прерван.")
 			return true
 		}
@@ -39,6 +43,10 @@ func handleAuthCommands(c *commandContext) bool {
 		} else {
 			sendEncryptedNotice(ctx, evt.RoomID, "Нет активного процесса или запроса для отмены.")
 		}
+		return true
+
+	case cmdClean == "вход-qr":
+		go RunQRLogin(ctx, u)
 		return true
 
 	case strings.HasPrefix(cmdClean, "вход "):
@@ -87,7 +95,9 @@ func handleAuthCommands(c *commandContext) bool {
 		} else {
 			pwd = strings.TrimSpace(strings.TrimPrefix(cmdClean, "password"))
 		}
-		SetPending2FAPassword(evt.Sender, pwd)
+		if !SetPendingQRPassword(evt.Sender, pwd) {
+			SetPending2FAPassword(evt.Sender, pwd)
+		}
 		go func(roomID id.RoomID, eventID id.EventID) {
 			time.Sleep(1 * time.Second)
 			_, _ = as.BotIntent().RedactEvent(context.Background(), roomID, eventID, mautrix.ReqRedact{

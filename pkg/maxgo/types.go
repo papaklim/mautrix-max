@@ -53,6 +53,7 @@ const (
 	OpcodeChatActivity         = 92
 	OpcodeReadMessageMark      = 96
 	OpcodeConfig               = 101
+	OpcodeCheckPassword        = 115
 	OpcodeRecvMessage          = 128
 	OpcodeNotifTyping          = 129
 	OpcodeNotifRead            = 130
@@ -73,6 +74,7 @@ const (
 	OpcodeGetFolders           = 272
 	OpcodeQRAuthRequest        = 288
 	OpcodeQRAuthPoll           = 289
+	OpcodeQRAuthLogin          = 291
 	OpcodeGetFolderChatsSuggestion = 300
 	OpcodeGetBanners           = 302
 	OpcodeVotePoll             = 304
