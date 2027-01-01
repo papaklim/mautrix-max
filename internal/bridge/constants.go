@@ -27,7 +27,9 @@ const (
 	ControlRoomAlias   = "maxbot"
 
 	// Timeouts
-	OpcodeTimeout      = 10 * time.Second
+	OpcodeTimeout             = 10 * time.Second
+	GroupReactionSyncLimit    = 25
+	GroupReactionSyncCooldown = 60 * time.Second
 	MediaUploadTimeout = 30 * time.Second
 
 	// Default Ports

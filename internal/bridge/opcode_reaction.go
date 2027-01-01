@@ -2,12 +2,85 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"log"
 
+	"github.com/papaklim/mautrix-max/internal/cache"
 	maxgo "github.com/papaklim/mautrix-max/pkg/maxgo"
 	"maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/id"
 )
+
+var groupReactionSyncThrottle = cache.NewTTLCache[string, bool](1024, GroupReactionSyncCooldown)
+
+// syncGroupReactionsOnRead fetches recent group reaction summaries via Opcode 180
+// when the user reads messages in a Matrix group portal (throttled per user+chat).
+func syncGroupReactionsOnRead(ctx context.Context, u *User, roomID id.RoomID, chatID int64) {
+	if u == nil || roomID == "" || chatID >= 0 || globalDB == nil || as == nil {
+		return
+	}
+	cType := u.GetPortalChatType(chatID)
+	if cType == "CHANNEL" || cType == "BROADCAST" {
+		return
+	}
+	u.mu.RLock()
+	client := u.MaxClient
+	authed := u.IsAuthed
+	ignored := u.PortalIgnored[chatID]
+	u.mu.RUnlock()
+	if !authed || ignored || client == nil || !client.IsConnected() {
+		return
+	}
+
+	throttleKey := fmt.Sprintf("%s_%d", u.MXID, chatID)
+	if _, recent := groupReactionSyncThrottle.LoadOrStore(throttleKey, true); recent {
+		return
+	}
+
+	msgIDs, err := globalDB.GetRecentMaxMsgIDsForRoom(roomID, GroupReactionSyncLimit)
+	if err != nil || len(msgIDs) == 0 {
+		return
+	}
+
+	bulkCtx, cancel := context.WithTimeout(ctx, OpcodeTimeout)
+	defer cancel()
+	reactionsByMsg, err := client.GetReactionsBulk(bulkCtx, chatID, msgIDs)
+	if err != nil {
+		log.Printf("[Group Reactions Sync WARN] ChatID=%d: %v", chatID, err)
+		return
+	}
+	if len(reactionsByMsg) == 0 {
+		return
+	}
+
+	for msgID, rInfo := range reactionsByMsg {
+		targetEvtID := getEventIDForMaxMsgID(msgID, roomID)
+		if targetEvtID == "" {
+			continue
+		}
+		yourRxn, _ := rInfo["yourReaction"].(string)
+		if yourRxn != "" {
+			syncReactionWithMatrix(ctx, roomID, targetEvtID, msgID, chatID, yourRxn, as.Intent(u.MXID), true)
+		}
+		if counters, ok := rInfo["counters"].([]interface{}); ok {
+			for _, c := range counters {
+				cMap, ok := c.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				emoji, _ := cMap["reaction"].(string)
+				count := parseMaxInt64(cMap["count"])
+				if emoji == "" || count <= 0 {
+					continue
+				}
+				if emoji == yourRxn && count <= 1 {
+					continue
+				}
+				syncReactionWithMatrix(ctx, roomID, targetEvtID, msgID, chatID, emoji, as.BotIntent(), false)
+			}
+		}
+	}
+}
 
 // handleOpcodeReaction handles incoming MAX reactions (Opcodes 155, 156, 178).
 func handleOpcodeReaction(ctx context.Context, u *User, pkt *maxgo.Packet) {

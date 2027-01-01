@@ -12,6 +12,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -576,6 +577,61 @@ func (c *Client) SendReaction(chatID int64, messageID int64, emoji string) error
 		log.Printf("[MAX RemoveReaction] ChatID=%d MsgID=%d", chatID, messageID)
 		return c.SendPacket(0, 179, payload)
 	}
+}
+
+// GetReactionsBulk fetches reaction summaries for a batch of message IDs in chatID (Opcode 180).
+func (c *Client) GetReactionsBulk(ctx context.Context, chatID int64, messageIDs []int64) (map[int64]map[string]interface{}, error) {
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+	reqCtx, cancel := ensureTimeoutCtx(ctx, 10*time.Second)
+	defer cancel()
+
+	c.mu.Lock()
+	vID := c.viewerID
+	c.mu.Unlock()
+	if (vID != 0 && chatID == vID) || chatID == 0 {
+		chatID = 0
+	}
+
+	rawIDs := make([]*MaxExtValue, 0, len(messageIDs))
+	for _, idVal := range messageIDs {
+		if idVal != 0 {
+			rawIDs = append(rawIDs, NewMaxID(idVal))
+		}
+	}
+	if len(rawIDs) == 0 {
+		return nil, nil
+	}
+
+	payload := map[string]interface{}{
+		"chatId":     NewMaxID(chatID),
+		"messageIds": rawIDs,
+	}
+	pkt, err := c.SendPacketExclusive(reqCtx, 0, OpcodeGetReactionsBulk, payload)
+	if err != nil {
+		return nil, fmt.Errorf("request reactions bulk (Opcode %d): %w", OpcodeGetReactionsBulk, err)
+	}
+	respMap, ok := pkt.Payload.(map[string]interface{})
+	if !ok {
+		return nil, nil
+	}
+	reactionsMap, ok := respMap["messagesReactions"].(map[string]interface{})
+	if !ok || len(reactionsMap) == 0 {
+		return nil, nil
+	}
+
+	result := make(map[int64]map[string]interface{}, len(reactionsMap))
+	for msgIDStr, val := range reactionsMap {
+		mid, parseErr := strconv.ParseInt(msgIDStr, 10, 64)
+		if parseErr != nil || mid == 0 {
+			continue
+		}
+		if rMap, ok := val.(map[string]interface{}); ok && rMap != nil {
+			result[mid] = rMap
+		}
+	}
+	return result, nil
 }
 
 // normalizeMaxReactionEmoji normalizes Unicode variation selectors to match MAX backend expectations:

@@ -98,3 +98,32 @@ func (d *Database) GetMaxMsgIDForEventID(matrixEventID id.EventID) (int64, error
 	}
 	return maxMsgID, nil
 }
+
+// GetRecentMaxMsgIDsForRoom returns up to limit most recent MAX message IDs mapped to roomID.
+func (d *Database) GetRecentMaxMsgIDsForRoom(roomID id.RoomID, limit int) ([]int64, error) {
+	if roomID == "" || limit <= 0 {
+		return nil, nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	query := `SELECT max_msg_id FROM message_mappings WHERE room_id = $1 ORDER BY max_msg_id DESC LIMIT $2`
+	if d.dialect == "sqlite3" {
+		query = `SELECT max_msg_id FROM message_mappings WHERE room_id = ? ORDER BY max_msg_id DESC LIMIT ?`
+	}
+
+	rows, err := d.db.Query(query, string(roomID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int64
+	for rows.Next() {
+		var mid int64
+		if scanErr := rows.Scan(&mid); scanErr == nil && mid > 0 {
+			ids = append(ids, mid)
+		}
+	}
+	return ids, rows.Err()
+}

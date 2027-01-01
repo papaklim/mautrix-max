@@ -742,4 +742,7 @@ func handleOutgoingMatrixReadReceipt(ctx context.Context, user *User, roomID id.
 	} else {
 		log.Printf("[Matrix -> MAX Relay] ReadMessage for ChatID=%d MsgID=%d (event=%s)", targetChatID, maxMsgID, eventID)
 	}
+	if targetChatID < 0 {
+		go syncGroupReactionsOnRead(context.Background(), user, roomID, targetChatID)
+	}
 }
