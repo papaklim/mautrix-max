@@ -1,7 +1,7 @@
 # Multi-stage Dockerfile for mautrix-max bridge
 
 # --- Stage 1: Build Binary ---
-FROM golang:1.25-bookworm AS builder
+FROM golang:1.27-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libolm-dev \

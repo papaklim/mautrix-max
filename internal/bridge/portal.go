@@ -710,8 +710,8 @@ func getOrCreatePortalRoom(ctx context.Context, as *appservice.AppService, user 
 	}
 
 	// Synapse rejects explicit power levels for the creator in v12 rooms (privileged room creators).
-	if caps, err := as.BotClient().Capabilities(ctx); err == nil && caps != nil && caps.RoomVersions != nil {
-		req.RoomVersion = id.RoomVersion(caps.RoomVersions.Default)
+	if caps, err := as.BotClient().Capabilities(ctx); err == nil && caps != nil && caps.Capabilities != nil && caps.Capabilities.RoomVersions != nil {
+		req.RoomVersion = id.RoomVersion(caps.Capabilities.RoomVersions.Default)
 	}
 	userPL := 50
 	eventsDefault := 0
