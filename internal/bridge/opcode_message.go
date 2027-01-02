@@ -595,7 +595,7 @@ func handleOpcodeMessage(ctx context.Context, u *User, pkt *maxgo.Packet) {
 
 		if len(parsedButtons) > 0 {
 			activeMenu = u.buttonMenu(chatID, msgID, senderID, isForwarded)
-			if btnBlock := renderButtons(parsedButtons, activeMenu); btnBlock != "" {
+			if btnBlock := renderButtons(parsedButtons, activeMenu, chatID, msgID); btnBlock != "" {
 				if text != "" {
 					text = text + "<br/><br/>" + btnBlock
 				} else {

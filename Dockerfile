@@ -34,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     locales \
     chromium \
     ffmpeg \
+    webp \
     && sed -i -e 's/# ru_RU.UTF-8 UTF-8/ru_RU.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen \
     && rm -rf /var/lib/apt/lists/*

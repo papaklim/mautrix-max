@@ -95,7 +95,16 @@ func (u *User) buttonMenu(cid, mid, sender int64, forwarded bool) *botMenu {
 	}
 }
 
-func renderButtons(buttons []rawButton, menu *botMenu) string {
+func renderButtons(buttons []rawButton, menu *botMenu, chatID, msgID int64) string {
+	var maxOpenURL string
+	if chatID != 0 {
+		if msgID != 0 {
+			maxOpenURL = fmt.Sprintf("https://web.max.ru/%d/%d", chatID, msgID)
+		} else {
+			maxOpenURL = fmt.Sprintf("https://web.max.ru/%d", chatID)
+		}
+	}
+
 	var lines []string
 	for _, b := range buttons {
 		label := html.EscapeString(b.Text)
@@ -119,7 +128,11 @@ func renderButtons(buttons []rawButton, menu *botMenu) string {
 				lines = append(lines, label)
 			}
 		case label != "":
-			lines = append(lines, "<i>["+label+" · открыть в MAX]</i>")
+			if maxOpenURL != "" {
+				lines = append(lines, fmt.Sprintf(`<i>[%s · <a href="%s">открыть в MAX</a>]</i>`, label, maxOpenURL))
+			} else {
+				lines = append(lines, "<i>["+label+" · открыть в MAX]</i>")
+			}
 		}
 	}
 	if menu != nil && len(menu.buttons) > 0 {

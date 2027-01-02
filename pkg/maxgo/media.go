@@ -161,8 +161,9 @@ func (c *Client) SendFileMessageWithReplyCID(chatID int64, cid int64, fileID int
 	}
 
 	// Wait for the server's Opcode 136 readiness push (or an already-buffered hit).
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	c.WaitForFileReady(waitCtx, fileID, 2*time.Second)
+	const fileReadyTimeout = 15 * time.Second
+	waitCtx, waitCancel := context.WithTimeout(c.lifecycleContext(nil), fileReadyTimeout)
+	c.WaitForFileReady(waitCtx, fileID, fileReadyTimeout)
 	waitCancel()
 
 	if cid == 0 {

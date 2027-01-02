@@ -27,14 +27,20 @@ func TestInlineButtonsParseAndRender(t *testing.T) {
 	}
 
 	menu := &botMenu{owner: "@alice:example.test", viewer: 10, chat: 55, message: 100}
-	rendered := renderButtons(btns, menu)
+	rendered := renderButtons(btns, menu, 55, 100)
 	if len(menu.buttons) != 1 {
 		t.Fatalf("menu registered %d callback buttons, want 1", len(menu.buttons))
 	}
-	for _, want := range []string{`1. <b>Confirm</b>`, `href="https://example.org/test"`, `MiniApp · открыть в MAX`, `!кнопка 1`} {
+	for _, want := range []string{`1. <b>Confirm</b>`, `href="https://example.org/test"`, `<i>[MiniApp · <a href="https://web.max.ru/55/100">открыть в MAX</a>]</i>`, `!кнопка 1`} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered HTML missing %q:\n%s", want, rendered)
 		}
+	}
+
+	// Without chatID, fallback remains plain italic text.
+	plainRendered := renderButtons([]rawButton{{Text: "Copy code", Type: "OPEN_APP"}}, nil, 0, 0)
+	if plainRendered != "<i>[Copy code · открыть в MAX]</i>" {
+		t.Errorf("unexpected fallback without chatID: %q", plainRendered)
 	}
 }
 

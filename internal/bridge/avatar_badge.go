@@ -622,49 +622,74 @@ func SetBadgedRoomAvatarForce(ctx context.Context, as *appservice.AppService, ch
 				currentRoomAvatars.Store(roomID, existingBadged)
 				return
 			}
-		} else if existingBadged != "" {
-			if rawURL == "" || (lastRawAvatar != "" && cleanRaw == cleanLast) {
-				currentRoomAvatars.Store(roomID, existingBadged)
-				if cleanRaw != "" {
-					targetID := resolveTargetUserID(u, chatID)
-					urlKey := fmt.Sprintf("badge:url:%d:%s:%s", targetID, cleanRaw, title)
-					badgedMXCCache.Store(urlKey, existingBadged)
-				}
-				return
-			}
-
-			// URL changed (e.g. rotated signed ?r= token); download and compare SHA-256 bytes.
-			fetched, fetchErr := fetchAvatarBytes(ctx, rawURL)
-			if fetchErr != nil {
-				log.Printf("[AvatarBadge] Failed to fetch avatar URL for %s (ChatID=%d), keeping existing avatar: %v", title, chatID, fetchErr)
-				return
-			}
-			photoBytes = fetched
-			photoFetched = true
-			newHash := computeAvatarHash(photoBytes)
-			if lastAvatarHash != "" && newHash == lastAvatarHash {
-				// Image bytes unchanged: update stored URL without sending a new m.room.avatar event.
-				currentRoomAvatars.Store(roomID, existingBadged)
-				targetID := resolveTargetUserID(u, chatID)
-				if cleanRaw != "" {
-					urlKey := fmt.Sprintf("badge:url:%d:%s:%s", targetID, cleanRaw, title)
-					badgedMXCCache.Store(urlKey, existingBadged)
-				}
-				hashKey := fmt.Sprintf("badge:hash:%d:%s:%s", targetID, newHash, title)
-				badgedMXCCache.Store(hashKey, existingBadged)
-				if u != nil {
-					u.mu.Lock()
-					u.PortalAvatars[chatID] = rawURL
-					u.mu.Unlock()
-					u.SavePortal(chatID)
-				}
-				if globalDB != nil {
-					if p, err := globalDB.GetPortalByRoomID(roomID); err == nil && p != nil {
-						p.Avatar = rawURL
-						_ = globalDB.SavePortal(p)
+		} else {
+			if existingBadged == "" && rawURL == "" && as != nil {
+				var avatarEv event.RoomAvatarEventContent
+				if errState := as.BotIntent().StateEvent(ctx, roomID, event.StateRoomAvatar, "", &avatarEv); errState == nil && avatarEv.URL != "" {
+					existingBadged = string(avatarEv.URL)
+					currentRoomAvatars.Store(roomID, existingBadged)
+					if u != nil {
+						u.mu.Lock()
+						if u.PortalBadgedAvatars == nil {
+							u.PortalBadgedAvatars = make(map[int64]string)
+						}
+						u.PortalBadgedAvatars[chatID] = existingBadged
+						u.mu.Unlock()
+						u.SavePortal(chatID)
 					}
+					if globalDB != nil {
+						if p, err := globalDB.GetPortalByRoomID(roomID); err == nil && p != nil {
+							p.BadgedAvatar = existingBadged
+							_ = globalDB.SavePortal(p)
+						}
+					}
+					return
 				}
-				return
+			}
+			if existingBadged != "" {
+				if rawURL == "" || (lastRawAvatar != "" && cleanRaw == cleanLast) {
+					currentRoomAvatars.Store(roomID, existingBadged)
+					if cleanRaw != "" {
+						targetID := resolveTargetUserID(u, chatID)
+						urlKey := fmt.Sprintf("badge:url:%d:%s:%s", targetID, cleanRaw, title)
+						badgedMXCCache.Store(urlKey, existingBadged)
+					}
+					return
+				}
+
+				// URL changed (e.g. rotated signed ?r= token); download and compare SHA-256 bytes.
+				fetched, fetchErr := fetchAvatarBytes(ctx, rawURL)
+				if fetchErr != nil {
+					log.Printf("[AvatarBadge] Failed to fetch avatar URL for %s (ChatID=%d), keeping existing avatar: %v", title, chatID, fetchErr)
+					return
+				}
+				photoBytes = fetched
+				photoFetched = true
+				newHash := computeAvatarHash(photoBytes)
+				if lastAvatarHash != "" && newHash == lastAvatarHash {
+					// Image bytes unchanged: update stored URL without sending a new m.room.avatar event.
+					currentRoomAvatars.Store(roomID, existingBadged)
+					targetID := resolveTargetUserID(u, chatID)
+					if cleanRaw != "" {
+						urlKey := fmt.Sprintf("badge:url:%d:%s:%s", targetID, cleanRaw, title)
+						badgedMXCCache.Store(urlKey, existingBadged)
+					}
+					hashKey := fmt.Sprintf("badge:hash:%d:%s:%s", targetID, newHash, title)
+					badgedMXCCache.Store(hashKey, existingBadged)
+					if u != nil {
+						u.mu.Lock()
+						u.PortalAvatars[chatID] = rawURL
+						u.mu.Unlock()
+						u.SavePortal(chatID)
+					}
+					if globalDB != nil {
+						if p, err := globalDB.GetPortalByRoomID(roomID); err == nil && p != nil {
+							p.Avatar = rawURL
+							_ = globalDB.SavePortal(p)
+						}
+					}
+					return
+				}
 			}
 		}
 	}
